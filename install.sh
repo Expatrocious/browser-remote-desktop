@@ -33,6 +33,7 @@ optional pw-record "sound from the computer (PipeWire)"
 optional ffmpeg "sound from the computer"
 optional xkbcli "the extra keyboard characters (libxkbcommon tools)"
 optional tailscale "reaching the remote desktop from your phone"
+optional qs "Show all windows (Quickshell, Hyprland)"
 
 if [ -e "$DEST/webvnc.py" ]; then
   backup="$DEST.backup-$(date +%Y%m%d-%H%M%S)"
@@ -41,7 +42,7 @@ if [ -e "$DEST/webvnc.py" ]; then
 fi
 
 mkdir -p "$DEST/keymap"
-cp -r "$SRC/webvnc.py" "$SRC/start-wayvnc" "$SRC/client" "$DEST/"
+cp -r "$SRC/webvnc.py" "$SRC/start-wayvnc" "$SRC/client" "$SRC/overview" "$DEST/"
 cp "$SRC/keymap/make-keymap.py" "$DEST/keymap/"
 chmod 755 "$DEST/start-wayvnc"
 
@@ -64,7 +65,9 @@ if [ ! -f "$HOME/.config/remote-desktop/password.scrypt" ]; then
   "$BIN/remote-desktop-password" --generate
 fi
 
-systemctl --user enable --now webvnc.service
+# restart, not just start: after an update the running bridge must load the new code
+systemctl --user enable webvnc.service
+systemctl --user restart webvnc.service
 systemctl --user enable wayvnc.service
 if [ -n "${WAYLAND_DISPLAY:-}" ]; then
   systemctl --user restart wayvnc.service || true

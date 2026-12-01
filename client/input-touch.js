@@ -9,6 +9,12 @@
 //   2-finger swipe   scroll                     2-finger drag    pan when zoomed in, scroll when not
 //   touch and hold   until a gray circle appears, then drag   (trackpad mode)
 //   3-finger swipe up    show keyboard          3-finger swipe down   open the session menu
+//   4-finger swipe up    show all windows (the desktop's Mission Control style overview; iPad's
+//                        app-switcher gesture), see windows.js
+//
+// Pinch zooms around the fingers: the desktop point under them when they land stays under
+// them (12/1, user report: in trackpad mode the view used to jump to the mouse pointer, and
+// in portrait it snapped back to the middle).
 //
 // Physical mice/pens are handled by input-mouse.js on the same layer.
 const TAP_MS = 250, SLOP = 10, LONG_PRESS_MS = 500, EDGE_SWIPE = 18;
@@ -24,7 +30,10 @@ export function init(rd) {
   cursorEl.innerHTML = '<svg viewBox="0 0 22 22" width="22" height="22" aria-hidden="true"><path d="M2 1.5 L2 17.5 L6.3 13.6 L9.2 20.3 L12.3 19 L9.4 12.4 L15.2 12.4 Z" fill="#fff" stroke="#111111" stroke-width="1.4" stroke-linejoin="round"/></svg>';
   const ring = document.createElement('div');
   ring.id = 'rd-press-ring';
-  document.body.append(layer, cursorEl, ring);
+  const viewCanvas = document.createElement('canvas');
+  viewCanvas.id = 'rd-view';
+  viewCanvas.setAttribute('aria-hidden', 'true');
+  document.body.append(viewCanvas, layer, cursorEl, ring);
   rd.layer = layer;
 
   let mode = rd.settings.get('mode', 'trackpad');
@@ -36,9 +45,18 @@ export function init(rd) {
     refresh();
   };
 
-  // ---------- view: zoom & pan (CSS transform on noVNC's canvas) ----------
-  let base = null;   // canvas rect at zoom 1
+  // ---------- view: zoom & pan ----------
+  // The desktop is drawn by us into #rd-view: a canvas the size of the window, at the screen's
+  // pixel density, filled from noVNC's full-size canvas, which stays in the page unscaled and
+  // invisible (opacity 0, so it still takes the keyboard focus). 12/1 (user report): zoom used
+  // to CSS-scale noVNC's canvas (3840 px wide); iOS Safari stops rendering such a scaled layer at
+  // full resolution past ~4096 screen pixels, so in portrait the desktop turned pixelated above
+  // ~323% zoom and sharp again below. Drawing only what is on screen keeps every zoom level
+  // sharp, and the layer never grows beyond the window.
+  let base = null;   // noVNC canvas rect at zoom 1 (CSS px)
   const view = rd.view;
+  const vctx = viewCanvas.getContext ? viewCanvas.getContext('2d') : null;
+  const drawn = !!vctx;   // no 2D context: fall back to scaling noVNC's canvas with CSS
 
   function canvas() { return rd.rfb && rd.rfb._canvas; }
 
@@ -47,21 +65,75 @@ export function init(rd) {
     const prev = c.style.transform;
     c.style.transform = 'none';
     const r = c.getBoundingClientRect();
-    c.style.transform = prev;
+    c.style.transform = drawn ? 'none' : prev;
     if (r.width) base = { left: r.left, top: r.top, width: r.width, height: r.height };
   }
 
   function scale() { return base ? (base.width / rd.fb().w) * view.zoom : 1; }  // screen px per fb px
 
+  // where the desktop is on screen (CSS px); rd.canvasRect() and all pointer maths use this
+  function viewRect() {
+    if (!base) return null;
+    const left = base.left + view.panX, top = base.top + view.panY;
+    const width = base.width * view.zoom, height = base.height * view.zoom;
+    return { left, top, width, height, right: left + width, bottom: top + height };
+  }
+  rd.viewRect = drawn ? viewRect : null;
+
+  // Bigger than the window: no gap at an edge. Smaller: anywhere fully on screen, so a pinch
+  // keeps what is under the fingers there (it used to snap to the middle). Zoom 1 = fitted.
   function clampPan() {
     if (!base) return;
     if (view.zoom === 1) { view.panX = 0; view.panY = 0; return; }
     const vw = window.innerWidth, vh = window.innerHeight;
     const w = base.width * view.zoom, h = base.height * view.zoom;
     let left = base.left + view.panX, top = base.top + view.panY;
-    left = w <= vw ? (vw - w) / 2 : Math.min(0, Math.max(vw - w, left));
-    top = h <= vh ? (vh - h) / 2 : Math.min(0, Math.max(vh - h, top));
+    left = w <= vw ? Math.min(vw - w, Math.max(0, left)) : Math.min(0, Math.max(vw - w, left));
+    top = h <= vh ? Math.min(vh - h, Math.max(0, top)) : Math.min(0, Math.max(vh - h, top));
     view.panX = left - base.left; view.panY = top - base.top;
+  }
+
+  // ---- drawing ----
+  let frame = 0, settleTimer = 0, moving = false;
+  rd.drawCount = 0;                       // for tests
+  function redraw(viewChanged) {
+    if (!drawn) return;
+    if (viewChanged) {                    // fast filtering while it moves, a sharp pass once it stops
+      moving = true;
+      clearTimeout(settleTimer);
+      settleTimer = setTimeout(() => { moving = false; redraw(false); }, 140);
+    }
+    if (!frame) frame = requestAnimationFrame(paint);
+  }
+  rd.redraw = () => redraw(false);
+  function paint() {
+    frame = 0;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const W = Math.max(1, Math.round(vw * dpr)), H = Math.max(1, Math.round(vh * dpr));
+    if (viewCanvas.width !== W || viewCanvas.height !== H) { viewCanvas.width = W; viewCanvas.height = H; }
+    viewCanvas.style.width = vw + 'px'; viewCanvas.style.height = vh + 'px';
+    vctx.setTransform(1, 0, 0, 1, 0, 0);
+    vctx.clearRect(0, 0, W, H);
+    const src = canvas(), r = viewRect();
+    if (!src || !src.width || !src.height || !r || !rd.rfb) return;
+    const x0 = Math.max(0, r.left), y0 = Math.max(0, r.top);
+    const x1 = Math.min(vw, r.right), y1 = Math.min(vh, r.bottom);
+    if (x1 <= x0 || y1 <= y0) return;
+    const kx = src.width / r.width, ky = src.height / r.height;    // fb px per CSS px
+    vctx.imageSmoothingEnabled = !!rd.settings.get('smooth', true);
+    vctx.imageSmoothingQuality = moving ? 'medium' : 'high';
+    vctx.drawImage(src, (x0 - r.left) * kx, (y0 - r.top) * ky, (x1 - x0) * kx, (y1 - y0) * ky,
+      x0 * dpr, y0 * dpr, (x1 - x0) * dpr, (y1 - y0) * dpr);
+    rd.drawCount++;
+  }
+  // repaint whenever noVNC puts new desktop pixels on its canvas
+  function watchDisplay() {
+    const d = rd.rfb && rd.rfb._display;
+    if (!d || d.__rdWatched || typeof d.flip !== 'function') return;
+    const flip = d.flip.bind(d);
+    d.flip = (...a) => { const res = flip(...a); redraw(false); return res; };
+    d.__rdWatched = true;
   }
 
   function followCursor() {
@@ -76,13 +148,19 @@ export function init(rd) {
 
   function applyTransform() {
     const c = canvas(); if (!c) return;
-    c.style.transformOrigin = '0 0';
-    c.style.transform = view.zoom === 1 ? 'none' : `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
-    const scr = rd.rfb && rd.rfb._screen;
-    if (scr) {
-      // a scaled canvas would otherwise give noVNC's screen box scrollbars and shift it
-      scr.style.overflow = view.zoom === 1 ? '' : 'hidden';
-      if (view.zoom !== 1) { scr.scrollLeft = 0; scr.scrollTop = 0; }
+    if (drawn) {
+      if (c.style.transform) c.style.transform = '';
+      c.style.opacity = '0';
+      redraw(true);
+    } else {
+      c.style.transformOrigin = '0 0';
+      c.style.transform = view.zoom === 1 ? 'none' : `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
+      const scr = rd.rfb && rd.rfb._screen;
+      if (scr) {
+        // a scaled canvas would otherwise give noVNC's screen box scrollbars and shift it
+        scr.style.overflow = view.zoom === 1 ? '' : 'hidden';
+        if (view.zoom !== 1) { scr.scrollLeft = 0; scr.scrollTop = 0; }
+      }
     }
     renderCursor();
   }
@@ -101,10 +179,48 @@ export function init(rd) {
       view.panY = fy - base.top - ly * k;
     }
     clampPan();
-    if (mode === 'trackpad') followCursor();
+    if (mode === 'trackpad' && gesture !== 'pinch') followCursor();
     applyTransform();
     rd.emit('zoom', { zoom: view.zoom, quiet });
   }
+  // zoom to z with desktop point p (fb px) at screen point `at` (CSS px): the pinch maths
+  function zoomAround(z, p, at) {
+    if (!base) measureBase();
+    if (!base) return;
+    view.zoom = Math.min(maxZoom(), Math.max(1, z));
+    if (view.zoom === 1) { view.panX = 0; view.panY = 0; }
+    else {
+      const s = scale();
+      view.panX = at.x - base.left - p.x * s;
+      view.panY = at.y - base.top - p.y * s;
+    }
+    clampPan();
+    applyTransform();
+    rd.emit('zoom', { zoom: view.zoom });
+  }
+  // fill the window with desktop rectangle r (fb px), e.g. the window picked in "show all windows"
+  rd.frameRect = (r) => {
+    if (!base) measureBase();
+    if (!base || !r || !(r.w > 0) || !(r.h > 0)) return;
+    const s1 = base.width / rd.fb().w, vw = window.innerWidth, vh = window.innerHeight;
+    view.zoom = Math.min(maxZoom(), Math.max(1, Math.min(vw / (r.w * s1), vh / (r.h * s1)) * 0.97));
+    if (view.zoom === 1) { view.panX = 0; view.panY = 0; }
+    else {
+      const s = scale();
+      view.panX = vw / 2 - base.left - (r.x + r.w / 2) * s;
+      view.panY = vh / 2 - base.top - (r.y + r.h / 2) * s;
+    }
+    clampPan();
+    if (mode === 'trackpad') { rd.cursor.x = r.x + r.w / 2; rd.cursor.y = r.y + r.h / 2; rd.sendPointer(rd.cursor.x, rd.cursor.y, rd.buttons); }
+    applyTransform();
+    rd.emit('zoom', { zoom: view.zoom });
+  };
+  rd.getView = () => ({ zoom: view.zoom, panX: view.panX, panY: view.panY });
+  rd.restoreView = (v) => {
+    if (!v) return;
+    view.zoom = Math.min(maxZoom(), Math.max(1, v.zoom)); view.panX = v.panX; view.panY = v.panY;
+    clampPan(); applyTransform(); rd.emit('zoom', { zoom: view.zoom, quiet: true });
+  };
   // 1 desktop pixel = 1 screen point; zoom may go to 1.5x that (min 4x) so small text is readable
   function actualZoom() { if (!base) measureBase(); return base ? rd.fb().w / base.width : 1; }
   function maxZoom() { return Math.min(16, Math.max(4, actualZoom() * 1.5)); }
@@ -188,8 +304,10 @@ export function init(rd) {
   let gesture = null;            // 'move' | 'drag' | 'scroll' | 'pinch' | 'pan' | 'three' | null
   let startT = 0, maxFingers = 0, moved = false, lastMoveT = 0;
   let longTimer = null, longFired = false;
-  let pinch0 = { d: 0, zoom: 1, c: { x: 0, y: 0 } }, scrollAcc = { x: 0, y: 0 };
+  let pinch0 = { d: 0, zoom: 1, c: { x: 0, y: 0 }, fb: { x: 0, y: 0 } }, scrollAcc = { x: 0, y: 0 };
   let three0 = null, threeDone = false, threeDir = null, edgeSwipe = null;
+  let four0 = null, fourDone = false, fourDir = null;
+  let pinched = false, lastPinch = null, tapPt = null;
 
   const pts = () => [...touches.values()];
   const center = (p) => ({ x: p.reduce((a, t) => a + t.x, 0) / p.length, y: p.reduce((a, t) => a + t.y, 0) / p.length });
@@ -215,6 +333,7 @@ export function init(rd) {
   function beginGesture() {
     startT = performance.now(); lastMoveT = startT; moved = false; longFired = false;
     maxFingers = 0; threeDone = false; threeDir = null; gesture = null;
+    fourDone = false; fourDir = null; four0 = null; pinched = false; lastPinch = null; tapPt = null;
   }
 
   function fingersChanged() {
@@ -223,6 +342,7 @@ export function init(rd) {
     if (n === 1) {
       gesture = 'move';
       const t = pts()[0];
+      if (maxFingers === 1) tapPt = { x: t.x, y: t.y };
       if (mode === 'touch') {
         const p = rd.clientToFb(t.x, t.y);
         moveTo(p.x, p.y);                       // hover there first, like a finger landing
@@ -246,11 +366,13 @@ export function init(rd) {
       gesture = null;
       for (const t of touches.values()) { t.x0 = t.x; t.y0 = t.y; }
       if (n === 2) {
-        const p = pts();
-        pinch0 = { d: dist(p), zoom: view.zoom, c: center(p) };
+        const p = pts(), c = center(p);
+        pinch0 = { d: dist(p), zoom: view.zoom, c, fb: rd.clientToFb(c.x, c.y) };
         scrollAcc = { x: 0, y: 0 };
       } else if (n === 3) {
         three0 = center(pts()); threeDone = false; gesture = 'three';
+      } else if (n === 4) {
+        four0 = center(pts()); fourDone = false; gesture = 'four';
       }
     }
   }
@@ -323,8 +445,9 @@ export function init(rd) {
         else if (shift > 14) gesture = (mode === 'touch' && view.zoom > 1) ? 'pan' : 'scroll';
       }
       if (gesture === 'pinch') {
-        setZoom(pinch0.zoom * d / Math.max(1, pinch0.d), c.x, c.y);
-        if (view.zoom > 1) pan(c.x - pc.x, c.y - pc.y);
+        // the desktop point under the fingers when they landed follows them (zoom and drag)
+        zoomAround(pinch0.zoom * d / Math.max(1, pinch0.d), pinch0.fb, c);
+        pinched = true; lastPinch = c;
       } else if (gesture === 'pan') {
         pan(c.x - pc.x, c.y - pc.y);
       } else if (gesture === 'scroll') {
@@ -343,6 +466,10 @@ export function init(rd) {
         threeDir = dy < 0 ? 'up' : 'down';      // acted on when the fingers lift (iOS only opens
                                                 // the keyboard from the end of a touch)
       }
+    } else if (n === 4 && gesture === 'four' && four0 && !fourDone) {
+      const c = center(pts());
+      const dy = c.y - four0.y, dx = c.x - four0.x;
+      if (dy < -45 && -dy > Math.abs(dx) * 1.5) { fourDone = true; fourDir = 'up'; }
     }
   }
 
@@ -358,12 +485,25 @@ export function init(rd) {
       gesture = null; maxFingers = 0; edgeSwipe = null;
       return;
     }
+    if (pinched && mode === 'trackpad' && lastPinch) {
+      // after zooming somewhere else, bring the pointer to where you zoomed (if it's out of sight)
+      const cp = rd.fbToClient(rd.cursor.x, rd.cursor.y), m = 24;
+      if (cp.x < m || cp.y < m || cp.x > window.innerWidth - m || cp.y > window.innerHeight - m) {
+        const p = rd.clientToFb(lastPinch.x, lastPinch.y), { w, h } = rd.fb();
+        moveTo(Math.min(w - 1, Math.max(0, p.x)), Math.min(h - 1, Math.max(0, p.y)));
+      }
+    }
     if (gesture === 'drag') {
       release(LEFT);
       hideRing();
     } else if (longFired) {
       hideRing();
     } else if (tap && maxFingers === 1) {
+      // while "show all windows" is up, a tap picks the window under the finger (trackpad mode too)
+      if (rd.directTap && mode === 'trackpad' && tapPt) {
+        const p = rd.clientToFb(tapPt.x, tapPt.y);
+        moveTo(p.x, p.y);
+      }
       click(LEFT);
     } else if (tap && maxFingers === 2) {
       click(RIGHT);
@@ -371,7 +511,10 @@ export function init(rd) {
       click(MIDDLE);
     }
     const three = threeDone && e.type !== 'touchcancel' ? threeDir : null;
-    gesture = null; maxFingers = 0; three0 = null; threeDir = null;
+    const four = fourDone && e.type !== 'touchcancel' ? fourDir : null;
+    gesture = null; maxFingers = 0; three0 = null; threeDir = null; four0 = null; fourDir = null;
+    pinched = false; lastPinch = null;
+    if (four === 'up') { rd.emit('request-overview', {}); return; }
     if (three === 'up') { rd.emit('request-keyboard', {}); return; }
     if (three === 'down') { rd.emit('request-menu', {}); return; }
     rd.focusRemote();
@@ -406,18 +549,21 @@ export function init(rd) {
     renderCursor();
   }
 
-  rd.on('rfb', () => { base = null; view.zoom = 1; view.panX = 0; view.panY = 0; refresh(); });
+  rd.on('rfb', () => { base = null; view.zoom = 1; view.panX = 0; view.panY = 0; refresh(); redraw(false); });
   rd.on('connect', () => {
     const c = canvas();
     if (ro && c && c !== roTarget) { if (roTarget) ro.unobserve(roTarget); ro.observe(c); roTarget = c; }
+    if (drawn && c) { c.style.transform = ''; c.style.opacity = '0'; }
+    watchDisplay();
     measureBase(); applyTransform(); syncCursor(); refresh();
     applySmoothing();
   });
-  rd.on('disconnect', () => { refresh(); });
+  rd.on('disconnect', () => { refresh(); redraw(false); });
   rd.on('mouseactive', () => renderCursor());
 
   // smooth vs sharp scaling (CRD "Smooth scaling")
   function applySmoothing() {
+    if (drawn) { redraw(false); return; }
     const c = canvas(); if (!c) return;
     c.style.imageRendering = rd.settings.get('smooth', true) ? 'auto' : 'pixelated';
   }

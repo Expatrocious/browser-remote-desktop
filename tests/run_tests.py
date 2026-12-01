@@ -156,6 +156,8 @@ async def phone_tests(cdp):
     check("phone: PWA manifest linked", await cdp.js("!!document.querySelector('link[rel=manifest]')"))
     check("phone: viewport-fit=cover", "viewport-fit=cover" in (await cdp.js("document.querySelector('meta[name=viewport]').content")))
     check("phone: trackpad mode default", await cdp.js("__rd.mode()") == "trackpad")
+    c0 = await cdp.js("[__rd.cursor.x, __rd.cursor.y]")
+    check("phone: cursor starts where the desktop's pointer is (bridge reads the session's variables)", c0 == [900, 600], str(c0))
     await cdp.js("__rd.cursor.x = 960; __rd.cursor.y = 540; __rd.renderCursor(); true")
 
     # 1. swipe right moves the cursor (no buttons)
@@ -961,6 +963,138 @@ async def bugfix_phone_tests(cdp):
     await settle()
 
 
+async def view_tests(cdp):
+    """12/1 user reports: zoom turned pixelated above ~323% in portrait (the view is now drawn at the
+    screen's resolution), a pinch jumped (now the point under the fingers stays there), show all
+    windows, and "Send and paste" typed ^[[200~ into terminals (now Super+V)."""
+    fake = os.environ.get("RD_FAKE_DIR", "")
+    await cdp.js("__rd.closePanel(); __rd.setMode('trackpad'); __rd.setZoom(1); __rd.settings.set('smooth', false); true")
+    await settle()
+
+    # each fake desktop pixel names itself (fake_rfb.py), so reading the phone's view back says which
+    # desktop pixel is drawn where; it must be the one the pointer maths (clientToFb) says
+    async def sample(fracs):
+        return await cdp.js("""(async (fr) => {
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const v = document.getElementById('rd-view'), ctx = v.getContext('2d'), k = v.width / innerWidth;
+          const r = __rd.viewRect(), s = r.width / __rd.fb().w;
+          const x0 = Math.max(0, r.left) + 2, x1 = Math.min(innerWidth, r.right) - 2, y0 = Math.max(0, r.top) + 2, y1 = Math.min(innerHeight, r.bottom) - 2;
+          return fr.map(([a, b]) => {
+            const px = Math.floor((x0 + (x1 - x0) * a) * k), py = Math.floor((y0 + (y1 - y0) * b) * k);
+            const d = ctx.getImageData(px, py, 1, 1).data, f = __rd.clientToFb((px + 0.5) / k, (py + 0.5) / k);
+            const got = [(d[2] >> 4) * 256 + d[0], (d[2] & 15) * 256 + d[1]], want = [Math.floor(f.x), Math.floor(f.y)];
+            const tol = 2 + 1 / (s * k);
+            return {at: [px, py], got, want, ok: d[3] === 255 && Math.abs(got[0] - want[0]) <= tol && Math.abs(got[1] - want[1]) <= tol};
+          }); })(%s)""" % json.dumps(fracs))
+    FR = [[0, 0], [0.5, 0.5], [1, 1], [0.27, 0.81], [0.9, 0.1]]
+
+    st = await cdp.js("""(() => { const v = document.getElementById('rd-view'), c = __rd.rfb._canvas, k = Math.min(3, devicePixelRatio);
+      return {size: [v.width, v.height], want: [Math.round(innerWidth * k), Math.round(innerHeight * k)], op: getComputedStyle(c).opacity}; })()""")
+    check("view: drawn into a window-sized canvas at the screen's pixel density", st["size"] == st["want"] and st["op"] == "0", str(st))
+    rows = await sample(FR)
+    check("view: zoom 1 draws each desktop pixel where the pointer maths puts it", all(r["ok"] for r in rows), str(rows))
+    for z in ("3.23", "6", "__rd.maxZoom()"):
+        await cdp.js(f"__rd.setZoom({z}, 120, 400); true")
+        await settle(0.3)
+        info = await cdp.js("({zoom: __rd.view.zoom, tf: __rd.rfb._canvas.style.transform, size: [document.getElementById('rd-view').width, document.getElementById('rd-view').height]})")
+        rows = await sample(FR)
+        check(f"view: zoom {info['zoom']:.2f} is sharp and exact (screen-sized canvas, nothing CSS-scaled)",
+              all(r["ok"] for r in rows) and info["tf"] in ("", "none") and info["size"] == st["size"], f"{info} {rows}")
+
+    # pinch: the desktop point under the fingers stays under them, wherever the pointer is
+    await cdp.js("__rd.setZoom(1); __rd.cursor.x = 1900; __rd.cursor.y = 1060; __rd.renderCursor(); true")   # pointer on the dock
+    await settle()
+    p0 = await cdp.js("__rd.clientToFb(120, 360)")
+    m = len(log_lines())
+    await cdp.jswipe([(90, 360), (150, 360)], 0, 0, steps=12, spread=45)
+    await settle()
+    st = await cdp.js("(() => { const p = __rd.clientToFb(120, 360), r = __rd.viewRect(); return {zoom: __rd.view.zoom, p: [p.x, p.y], top: r.top, height: r.height, cur: [__rd.cursor.x, __rd.cursor.y]}; })()")
+    ev = since(m, "ptr")
+    check("pinch: zooms in 2.5x (fingers 60 -> 150 px apart)", 2.3 < st["zoom"] < 2.7, str(st))
+    check("pinch: the point under the fingers stays under them (no jump to the pointer)", abs(st["p"][0] - p0["x"]) < 3 and abs(st["p"][1] - p0["y"]) < 3, f"before={p0} after={st}")
+    check("pinch: in portrait the view is not snapped to the middle", abs(st["top"] - (844 - st["height"]) / 2) > 40, str(st))
+    check("pinch: the pointer comes to where you zoomed", abs(st["cur"][0] - p0["x"]) <= 1 and abs(st["cur"][1] - p0["y"]) <= 1 and ev and ev[-1]["mask"] == 0, f"cursor={st['cur']} ptr={ev[-2:]}")
+    check("pinch: sends no clicks", all(e["mask"] == 0 for e in ev), str(masks(ev)))
+
+    # show all windows (the desktop's own overview through the bridge, fake-qs here)
+    st = await cdp.js("fetch('/api/overview').then(r => r.json())")
+    check("overview: bridge finds it (Quickshell), closed", st == {"available": True, "open": False}, str(st))
+    st = await cdp.js("(() => { const b = document.getElementById('rd-show-windows'); return !!b && !b.hidden && b === document.querySelector('#rd-panel .rd-body').firstElementChild; })()")
+    check("overview: 'Show all windows' is the first thing in the menu", st)
+    st = await cdp.js("""fetch('/api/overview', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{"action": "open"}'}).then(r => r.status)""")
+    check("overview: opening it without the request header is refused", st == 403, str(st))
+    active = os.path.join(fake, "active.json")
+    with open(active, "w") as f:
+        json.dump({"address": "0x111", "at": [200, 100], "size": [1280, 720], "monitor": 0}, f)
+    w = await cdp.js("fetch('/api/window').then(r => r.json())")
+    check("overview: focused window reported in desktop pixels", w == {"address": "0x111", "x": 0, "y": 0, "w": 1920, "h": 1080}, str(w))
+    flag = os.path.join(fake, "overview")
+
+    async def wait_open():
+        for _ in range(30):
+            if os.path.exists(flag):
+                return open(flag).read().strip()
+            await asyncio.sleep(0.1)
+        return ""
+    await cdp.jswipe([(110, 620), (160, 600), (210, 600), (260, 620)], 0, -150, steps=10)
+    qml = await wait_open()
+    check("overview: 4-finger swipe up opens it, on the desktop session's display", qml.endswith("overview/shell.qml"), repr(qml))
+    await settle(0.5)
+    st = await cdp.js("({zoom: __rd.view.zoom, direct: !!__rd.directTap})")
+    check("overview: whole desktop shown while it is up", st["zoom"] == 1 and st["direct"], str(st))
+    m = len(log_lines())
+    await cdp.tap([(300, 450)])
+    await settle()
+    want = await cdp.js("(() => { const p = __rd.clientToFb(300, 450); return [Math.round(p.x), Math.round(p.y)]; })()")
+    ev = since(m, "ptr")
+    down = [e for e in ev if e["mask"] == 1]
+    check("overview: a tap clicks under the finger, not at the pointer (trackpad mode)",
+          down and abs(down[0]["x"] - want[0]) <= 1 and abs(down[0]["y"] - want[1]) <= 1 and ev[-1]["mask"] == 0, f"want={want} ptr={ev}")
+    with open(active, "w") as f:       # the desktop focuses the picked window and the overview closes
+        json.dump({"address": "0x222", "at": [840, 460], "size": [480, 270], "monitor": 0}, f)
+    os.unlink(flag)
+    await asyncio.sleep(1.2)
+    st = await cdp.js("(() => { const p = __rd.fbToClient(1320, 742.5); return {zoom: __rd.view.zoom, c: [p.x, p.y], cur: [__rd.cursor.x, __rd.cursor.y], direct: !!__rd.directTap}; })()")
+    check("overview: the picked window fills the phone, centred", st["zoom"] > 2 and abs(st["c"][0] - 195) < 2 and abs(st["c"][1] - 422) < 2 and not st["direct"], str(st))
+    check("overview: the pointer moves onto the picked window", abs(st["cur"][0] - 1320) <= 1 and abs(st["cur"][1] - 742.5) <= 1, str(st))
+    v1 = await cdp.js("__rd.getView()")
+    await cdp.js("__rd.openPanel(); true")
+    await settle()
+    await cdp.js("document.getElementById('rd-show-windows').click(); true")
+    qml = await wait_open()
+    await settle(0.4)
+    st = await cdp.js("({zoom: __rd.view.zoom, panel: document.getElementById('rd-panel').classList.contains('on')})")
+    check("overview: the menu button opens it (menu closes, whole desktop shown)", bool(qml) and st["zoom"] == 1 and not st["panel"], f"{qml!r} {st}")
+    st = await cdp.js("""fetch('/api/overview', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-RD-Request': '1'}, body: '{"action": "close"}'}).then(r => r.json())""")
+    await asyncio.sleep(1.0)
+    v2 = await cdp.js("__rd.getView()")
+    check("overview: closed without picking a window, the view goes back to where it was",
+          st.get("open") is False and not os.path.exists(flag) and abs(v2["zoom"] - v1["zoom"]) < 1e-6
+          and abs(v2["panX"] - v1["panX"]) < 0.5 and abs(v2["panY"] - v1["panY"]) < 0.5, f"{st} before={v1} after={v2}")
+    os.unlink(active)
+    w = await cdp.js("fetch('/api/window').then(r => r.json())")
+    check("overview: no focused window = empty answer", w == {}, str(w))
+
+    # Send and paste: clipboard first, then Super+V (Omarchy's paste for every app, terminals too)
+    await cdp.js("__rd.setZoom(1); true")
+    m = len(log_lines())
+    await cdp.js("""(() => { const t = [...document.querySelectorAll('#rd-panel textarea')].find(t => !t.readOnly); t.value = 'echo pasted';
+      [...document.querySelectorAll('#rd-panel .rd-btn')].find(b => b.textContent === 'Send and paste').click(); return true; })()""")
+    await asyncio.sleep(1.0)
+    ev = since(m)
+    ci = next((i for i, e in enumerate(ev) if e["t"] in ("cut", "cut-ext")), None)
+    ks = [(e["keysym"], e["down"]) for e in ev[(ci or 0):] if e["t"] in ("qkey", "key")]
+    check("paste: Send and paste = desktop clipboard, then Super+V", ci is not None and ks == [(0xffeb, True), (0x76, True), (0x76, False), (0xffeb, False)], f"cut_at={ci} keys={ks}")
+    await cdp.js("[...document.querySelectorAll('#rd-panel .rd-seg button')].find(b => b.textContent === 'Ctrl+Shift+V').click(); true")
+    m = len(log_lines())
+    await cdp.js("__rd.pasteOnDesktop(); true")
+    await asyncio.sleep(0.9)
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("paste: 'Paste with' Ctrl+Shift+V", ks == [(0xffe3, True), (0xffe1, True), (0x56, True), (0x56, False), (0xffe1, False), (0xffe3, False)], str(ks))
+    await cdp.js("[...document.querySelectorAll('#rd-panel .rd-seg button')].find(b => b.textContent === 'Super+V').click(); __rd.closePanel(); __rd.settings.set('smooth', true); __rd.setZoom(1); true")
+    await settle()
+
+
 async def bugfix_mouse_tests(cdp):
     """Held mouse buttons are released when the window loses focus."""
     await cdp.js("__rd.setZoom(1); true")
@@ -1164,7 +1298,7 @@ async def main():
             only = [s for s in os.environ.get("RD_ONLY", "").split(",") if s]
             try:
                 await phone_tests(cdp)
-                for group in (extra_phone_tests, bugfix_phone_tests, keyboard_bar_tests, ios_keyboard_tests,
+                for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
                               file_tests, audio_tests, background_pause_tests):
                     if not only or group.__name__ in only:

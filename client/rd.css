@@ -26,6 +26,12 @@ body { background: var(--rd-page); }
 /* our session menu replaces noVNC's control bar */
 #noVNC_control_bar_anchor, #noVNC_hint_anchor { display: none !important; }
 
+/* ---------- desktop view ----------
+   12/1 (user report: pixelated above ~323% in portrait): input-touch.js draws only the part of
+   the desktop that is on screen into this window-sized canvas, at the screen's pixel density.
+   noVNC's own canvas stays in the page, unscaled and invisible, as the source. */
+#rd-view { position: fixed; left: 0; top: 0; z-index: 4; pointer-events: none; }
+
 /* ---------- input layer, cursor, press ring ---------- */
 #rd-layer { position: fixed; inset: 0; z-index: 5; touch-action: none; display: none;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: none; }
@@ -83,6 +89,25 @@ body { background: var(--rd-page); }
 #rd-minimap canvas { display: block; }
 #rd-minimap .box { position: absolute; border: 2px solid var(--rd-accent); border-radius: 3px; background: rgba(var(--rd-accent-rgb), 0.18);
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.28); pointer-events: none; }
+
+/* ---------- Show all windows (first thing in the menu) ----------
+   A glass tile with a lit, app-icon style badge in the theme's accent colour. noVNC gives every
+   button a grey background, an overlay image and a min-width of 8em, so those are reset. */
+.rd-quick { display: flex; align-items: center; gap: 12px; box-sizing: border-box; width: calc(100% - 24px); min-width: 0;
+  margin: 10px 12px 8px; padding: 10px 14px 10px 10px; min-height: 62px; text-align: left; cursor: pointer;
+  color: var(--rd-text); font: 14px/1.25 var(--rd-font); border: 1px solid var(--rd-line); border-radius: var(--rd-radius);
+  background: linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,.035));
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 16px rgba(0,0,0,.22);
+  -webkit-tap-highlight-color: transparent; transition: transform .12s ease-out, background .12s; }
+.rd-quick[hidden] { display: none; }
+.rd-quick:active { transform: scale(.98); background: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.07)); }
+.rd-quick-icon { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; color: var(--rd-accent-ink);
+  background: linear-gradient(180deg, rgba(255,255,255,.42), rgba(255,255,255,0) 58%), var(--rd-accent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.6), inset 0 -2px 3px rgba(0,0,0,.16), 0 2px 7px rgba(0,0,0,.32); }
+.rd-quick-icon svg { display: block; fill: currentColor; opacity: .88; }
+.rd-quick-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.rd-quick-text span { font-weight: 600; font-size: 15px; }
+.rd-quick-text small { color: var(--rd-muted); font-size: 12px; }
 
 /* ---------- side panel ---------- */
 #rd-scrim { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .18s; }

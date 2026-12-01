@@ -1,0 +1,3 @@
+#!/bin/bash
+# Stand-in for busctl in the tests: the systemd user manager's environment as a desktop session left it.
+echo '{"type":"as","data":["PATH=/nonexistent","WAYLAND_DISPLAY=wayland-rd-test","HYPRLAND_INSTANCE_SIGNATURE=rd-test-sig","QT_QPA_PLATFORM=wayland;xcb"]}'

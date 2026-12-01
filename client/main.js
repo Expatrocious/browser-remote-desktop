@@ -6,6 +6,7 @@
 //   input-mouse.js   physical mouse / trackpad / pen (absolute, hover, wheel, all buttons)
 //   input-keys.js    hardware keyboard focus + key mappings + sticky modifiers
 //   zoom.js          zoom bar, overview map, Mac trackpad pinch, edge panning, zoom keys
+//   windows.js       show all windows (the desktop's Mission Control style overview)
 //   audio.js         desktop sound (Opus/PCM over /api/audio, AudioWorklet player)
 //   files.js         upload to / download from the PC
 import UI from '../app/ui.js';
@@ -17,6 +18,7 @@ import * as touch from './input-touch.js';
 import * as mouse from './input-mouse.js';
 import * as keys from './input-keys.js';
 import * as zoom from './zoom.js';
+import * as windows from './windows.js';
 import * as audio from './audio.js';
 import * as files from './files.js';
 
@@ -104,6 +106,9 @@ const rd = {
   // ---- view (owned by input-touch.js) ----
   view: { zoom: 1, panX: 0, panY: 0 },
   canvasRect() {
+    // where the desktop is drawn on screen (input-touch.js draws it into #rd-view)
+    const r = this.viewRect && this.viewRect();
+    if (r) return r;
     const c = this._rfb && this._rfb._canvas;
     return c ? c.getBoundingClientRect() : null;
   },
@@ -210,6 +215,7 @@ touch.init(rd);
 mouse.init(rd);
 keys.init(rd);
 zoom.init(rd);
+windows.init(rd);
 audio.init(rd);
 files.init(rd);
 watchRfb();

@@ -3,6 +3,8 @@
 
 usage: fake_rfb.py SOCKET LOGFILE CLIPFILE
  - 1920x1080, security None, acks QEMU extended keys (-258) and extended mouse buttons (-316)
+ - the picture names its own pixels: red = x % 256, green = y % 256, blue = (x // 256) * 16 + y // 256,
+   so a test can read back which desktop pixel was drawn where
  - logs every client input message as a JSON line in LOGFILE
  - when CLIPFILE appears, sends its text as ServerCutText and deletes it
 """
@@ -10,6 +12,19 @@ import asyncio, json, os, struct, sys
 
 SOCK, LOG, CLIP = sys.argv[1:4]
 W, H = 1920, 1080
+
+
+def picture():
+    # noVNC asks for RGBX bytes (red first)
+    frame = bytearray(W * H * 4)
+    red = bytes(x % 256 for x in range(W))
+    blue = [bytes((x // 256) * 16 + k for x in range(W)) for k in range(H // 256 + 1)]
+    for y in range(H):
+        o = y * W * 4
+        frame[o:o + W * 4:4] = red
+        frame[o + 1:o + W * 4:4] = bytes([y % 256]) * W
+        frame[o + 2:o + W * 4:4] = blue[y // 256]
+    return bytes(frame)
 
 
 def log(obj):
@@ -70,9 +85,8 @@ async def handle(reader, writer):
                 inc, x, y, w, h = struct.unpack(">BHHHH", await rx(9))
                 if not sent_full:
                     sent_full = True
-                    # one solid jade-ish raw rect for the whole screen
-                    px = struct.pack("<BBBB", 0x60, 0x80, 0x30, 0)
-                    writer.write(struct.pack(">BxH", 0, 1) + struct.pack(">HHHHi", 0, 0, W, H, 0) + px * (W * H))
+                    # the whole screen as one raw rect
+                    writer.write(struct.pack(">BxH", 0, 1) + struct.pack(">HHHHi", 0, 0, W, H, 0) + picture())
                     await writer.drain()
                 elif not pending_reply[0]:
                     # answer incremental requests later without blocking the reader

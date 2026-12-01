@@ -1,0 +1,12 @@
+#!/bin/bash
+# Stand-in for hyprctl in the tests. Like the real one it needs the desktop session's
+# HYPRLAND_INSTANCE_SIGNATURE, which the bridge (started at boot) has to fetch from the session.
+[[ ${HYPRLAND_INSTANCE_SIGNATURE:-} == rd-test-sig ]] || { echo "HYPRLAND_INSTANCE_SIGNATURE not set! (is hyprland running?)"; exit 0; }
+[[ ${1:-} == -j ]] && shift
+case ${1:-} in
+  # one 1920x1080 monitor at scale 1.5 (1280x720 logical), placed at 200,100 in the layout
+  monitors) echo '[{"id": 0, "name": "FAKE-1", "x": 200, "y": 100, "width": 1920, "height": 1080, "scale": 1.5, "transform": 0}]' ;;
+  cursorpos) echo '{"x": 800, "y": 500}' ;;
+  activewindow) cat "$RD_FAKE_DIR/active.json" 2>/dev/null || echo '{}' ;;
+  *) echo "unknown request"; exit 1 ;;
+esac

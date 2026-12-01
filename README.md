@@ -17,9 +17,12 @@ This project puts a small, password-protected web server in front of [wayvnc](ht
 
 - **Your real desktop, live**, in any modern browser. On an iPhone it can be added to the home screen and runs full screen.
 - **A phone-first client:** trackpad and direct-touch modes, pinch to zoom, an arrow pad, an extra-keys bar above the phone keyboard, and a side menu (a tab on the right edge) modelled on Chrome Remote Desktop's: session options, input controls, send keys, clipboard, displays, picture quality and stats.
+- **Sharp at every zoom level:** the client draws only the part of the desktop that is on screen, at the screen's own resolution. (iPhone Safari blurs a very large scaled page layer, so zooming in by scaling the whole desktop turned it pixelated.) A pinch zooms where your fingers are, and the pointer comes along.
+- **Show all windows**, like Mission Control on a Mac: swipe up with four fingers, or tap the first button in the menu. Every window shows as a live thumbnail; tap one and the phone zooms to it, ready to use. On Hyprland with [Quickshell](https://quickshell.org) (`qs`) installed.
 - **The whole iPhone keyboard types:** currency symbols, accented letters and Cyrillic. On Hyprland, a generated keyboard layout covers every character the iPhone's English and Russian keyboards can type, and each start re-checks it against your shortcuts, so typing never fires one. On other compositors it uses plain US and offers to paste anything else.
 - **Sound** from the computer, streamed as Opus (PipeWire and ffmpeg).
 - **Files:** browse, upload to and download from your home folder.
+- **Clipboard both ways.** "Send and paste" puts your text on the desktop's clipboard and pastes it with Super+V (Omarchy's paste for every app, terminals included). Ctrl+Shift+V and Ctrl+V are one tap away in the menu for other desktops.
 - **Private by default:** it listens on 127.0.0.1 only. Reach it from your own devices with Tailscale (`remote-desktop-publish private`), or make the login page public on purpose (`remote-desktop-publish public`).
 - **A careful login:** scrypt-hashed password, 15-minute lockout after 5 wrong tries, 12-hour sessions.
 - **Theme colours** follow your Omarchy theme when there is one.
@@ -29,7 +32,7 @@ This project puts a small, password-protected web server in front of [wayvnc](ht
 
 - A wlroots-based Wayland compositor (Hyprland, Sway, River, Wayfire, labwc and similar). GNOME and KDE use their own screen-sharing systems, which wayvnc doesn't support.
 - `wayvnc`, Python 3 with `aiohttp` (Arch: `python-aiohttp`; Debian/Ubuntu: `python3-aiohttp`; Fedora: `python3-aiohttp`), `curl`, `tar`, systemd user services.
-- Optional: `pw-record` (PipeWire) and `ffmpeg` for sound, `xkbcli` (libxkbcommon tools) for the extra keyboard characters, and [Tailscale](https://tailscale.com) to reach it from your phone.
+- Optional: `pw-record` (PipeWire) and `ffmpeg` for sound, `xkbcli` (libxkbcommon tools) for the extra keyboard characters, `qs` (Quickshell) for Show all windows, and [Tailscale](https://tailscale.com) to reach it from your phone.
 
 Arch or Omarchy example:
 
@@ -75,7 +78,9 @@ phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:60
 - `webvnc.py` (aiohttp) serves the login page, noVNC and the client, and pipes the browser's WebSocket to wayvnc's unix socket. It also streams sound and handles files.
 - `start-wayvnc` starts wayvnc with the generated keyboard layout, or plain US if the layout can't be checked or compiled.
 - `keymap/make-keymap.py` builds and checks that layout (Hyprland only).
+- `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If you have your own at `~/.config/show-all-windows/shell.qml`, that one is used.
 - `client/` is the browser client: noVNC's modules with a phone-first interface layered on top.
+- The bridge starts at boot, before your desktop session exists, so it reads the session's variables (`WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`) from the systemd user manager whenever it talks to the desktop.
 
 ## Security notes
 
@@ -90,7 +95,7 @@ phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:60
 tests/run.sh
 ```
 
-This needs `chromium` and noVNC installed (the installer's copy, or a system package). It starts a fake VNC server, a throwaway bridge on 127.0.0.1:6091 and a headless Chromium, and never touches your real desktop. `tests/live/` holds optional keyboard tests that type into throwaway windows on a real Hyprland desktop; read its README first.
+This needs `chromium` and noVNC installed (the installer's copy, or a system package). It starts a fake VNC server (its picture encodes each pixel's own position, so the tests can check what is drawn where), stand-ins for `hyprctl`, Quickshell and the session's variables, a throwaway bridge on 127.0.0.1:6091 and a headless Chromium, and never touches your real desktop. `tests/live/` holds optional keyboard tests that type into throwaway windows on a real Hyprland desktop; read its README first.
 
 ## Uninstall
 

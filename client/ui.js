@@ -148,6 +148,21 @@ export function init(rd) {
     slot: (name) => slots[name] || null,
   };
 
+  // ===== Show all windows (12/1, user request): the first thing in the menu =====
+  // The desktop's Mission Control style overview (windows.js). Shown once the bridge says the
+  // desktop has it; the four-finger swipe up is the shortcut, so the button names it.
+  {
+    const icon = el('span', { class: 'rd-quick-icon', 'aria-hidden': 'true' });
+    icon.innerHTML = '<svg viewBox="0 0 24 24" width="22" height="22"><rect x="2.5" y="4" width="8.5" height="6.5" rx="1.6"/>' +
+      '<rect x="13" y="4" width="8.5" height="6.5" rx="1.6"/><rect x="2.5" y="13.5" width="8.5" height="6.5" rx="1.6"/>' +
+      '<rect x="13" y="13.5" width="8.5" height="6.5" rx="1.6"/></svg>';
+    const quick = el('button', { type: 'button', id: 'rd-show-windows', class: 'rd-quick', hidden: true,
+      onclick: () => { closePanel(); if (rd.showAllWindows) setTimeout(() => rd.showAllWindows(), 60); } },
+      icon, el('span', { class: 'rd-quick-text' }, el('span', { text: 'Show all windows' }), el('small', { text: 'or swipe up with four fingers' })));
+    body.append(quick);
+    rd.on('overview-available', ({ ok }) => { quick.hidden = !ok; });
+  }
+
   // ===== Session options =====
   {
     const s = section('Session options', true);
@@ -286,6 +301,24 @@ export function init(rd) {
   slots.sound = section('Sound');
   slots.files = section('Files');
 
+  // ---------- paste on the desktop ----------
+  // Pastes what was just put on the desktop's clipboard. The PC only takes UTF-8 text after a
+  // round trip (noVNC offers it, the server asks for it), so wait about two round trips first,
+  // or the old clipboard is pasted. Default key: Omarchy's universal paste, Super+V, which
+  // works in terminals and apps alike. 12/1, user report: "Send and paste" pressed Ctrl+V
+  // after 0.12 s; in a terminal Ctrl+V is bash's "insert the next key literally", so the paste
+  // that followed showed up as ^[[200~text~ (its bracketed-paste markers typed out).
+  const PASTE_KEYS = {
+    super: [[K.XK_Super_L, 'MetaLeft'], [0x76, 'KeyV']],
+    'ctrl-shift': [[K.XK_Control_L, 'ControlLeft'], [K.XK_Shift_L, 'ShiftLeft'], [0x56, 'KeyV']],
+    ctrl: [[K.XK_Control_L, 'ControlLeft'], [0x76, 'KeyV']],
+  };
+  function pasteOnDesktop() {
+    const wait = Math.min(1500, Math.max(300, 2 * (rd.lastPing || 100) + 150));
+    setTimeout(() => rd.sendCombo(PASTE_KEYS[rd.settings.get('pasteKeys', 'super')] || PASTE_KEYS.super), wait);
+  }
+  rd.pasteOnDesktop = pasteOnDesktop;
+
   // ===== Clipboard =====
   let remoteClip = '';
   const remoteBox = el('textarea', { class: 'rd-text', readonly: true, rows: 3, placeholder: 'Copy something on the desktop and it shows up here' });
@@ -301,7 +334,10 @@ export function init(rd) {
         }),
         button('Send', () => sendClip(false)),
         button('Send and paste', () => sendClip(true), 'primary')));
-    s.append(el('small', { class: 'rd-hint', text: 'Text copied on the desktop is offered here automatically. "Send and paste" also presses Ctrl+V on the desktop.' }));
+    s.append(row('Paste with', segmented([['super', 'Super+V'], ['ctrl-shift', 'Ctrl+Shift+V'], ['ctrl', 'Ctrl+V']],
+      rd.settings.get('pasteKeys', 'super'), (v) => rd.settings.set('pasteKeys', v)),
+      'Super+V is Omarchy’s paste for every app, terminals included. Elsewhere: Ctrl+Shift+V in terminals, Ctrl+V in apps'));
+    s.append(el('small', { class: 'rd-hint', text: 'Text copied on the desktop is offered here automatically. "Send and paste" also pastes it on the desktop.' }));
   }
   async function copyToDevice(text) {
     if (!text) { rd.toast('Nothing copied on the desktop yet'); return; }
@@ -315,7 +351,7 @@ export function init(rd) {
     rd.rfb.clipboardPasteFrom(text);
     if (paste) {
       closePanel();
-      setTimeout(() => rd.sendCombo([[K.XK_Control_L, 'ControlLeft'], [0x76, 'KeyV']]), 120);
+      pasteOnDesktop();
     }
     rd.toast(paste ? 'Sent and pasted' : 'Sent to the desktop clipboard');
   }
@@ -402,11 +438,12 @@ export function init(rd) {
       el('table', {}, ...rows.map(([a, b]) => el('tr', {}, el('th', { text: a }), el('td', { text: b })))));
     s.append(
       table('Trackpad mode', [['Swipe', 'Move the mouse'], ['Tap', 'Click'], ['Tap with 2 fingers', 'Right-click'],
-        ['Tap with 3 fingers', 'Middle-click'], ['Pinch and stretch', 'Zoom'], ['Swipe with 2 fingers', 'Scroll'],
+        ['Tap with 3 fingers', 'Middle-click'], ['Pinch and stretch', 'Zoom where your fingers are'], ['Swipe with 2 fingers', 'Scroll'],
         ['Touch and hold until a gray circle appears, then drag', 'Drag (select text, move windows)']]),
       table('Touch mode', [['Tap', 'Click there'], ['Drag', 'Drag from there'], ['Touch and hold', 'Right-click there'],
         ['Tap with 2 fingers', 'Right-click'], ['Pinch and stretch', 'Zoom'], ['Drag with 2 fingers', 'Pan when zoomed in, scroll otherwise']]),
-      table('Anywhere', [['Swipe up with 3 fingers', 'Show the keyboard'], ['Swipe down with 3 fingers', 'Open this menu'],
+      table('Anywhere', [['Swipe up with 4 fingers', 'Show all windows (tap one to bring it to the front)'],
+        ['Swipe up with 3 fingers', 'Show the keyboard'], ['Swipe down with 3 fingers', 'Open this menu'],
         ['Swipe in from the right edge', 'Open this menu'], ['Tab on the right edge', 'Tap on or near it: open this menu. Drag up or down: move it'],
         ['Arrow keys pad', 'Input controls → Arrow keys. Hold a key to repeat it; drag the dots to move the pad']]),
       table('Zoomed in', [['Overview map (bottom left)', 'Drag the box or tap to look elsewhere'], ['Trackpad mode', 'The view follows the cursor'],
@@ -559,10 +596,7 @@ export function init(rd) {
         rd.toast(`“${shown}” isn’t on the PC’s keyboard`, 6000, { label: 'Paste it', run: () => {
           if (!rd.connected()) { rd.toast('Not connected'); return; }
           rd.rfb.clipboardPasteFrom(text);
-          // The PC only takes UTF-8 text after a round trip (noVNC offers it, the server asks
-          // for it), so wait about two round trips before pasting, or the old clipboard is pasted.
-          const wait = Math.min(1500, Math.max(300, 2 * (rd.lastPing || 100) + 150));
-          setTimeout(() => rd.sendCombo([[K.XK_Super_L, 'MetaLeft'], [0x76, 'KeyV']]), wait);
+          pasteOnDesktop();
         } });
       }
       const TEXT_INPUTS = new Set(['insertText', 'insertReplacementText', 'insertFromPaste', 'insertFromDrop', 'insertFromYank']);

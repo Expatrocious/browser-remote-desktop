@@ -1,0 +1,11 @@
+#!/bin/bash
+# Stand-in for Quickshell (qs) in the tests: "show all windows" is open while $RD_FAKE_DIR/overview
+# exists (it holds the QML path it was opened with).
+S="$RD_FAKE_DIR/overview"
+case ${1:-} in
+  list) if [[ -e $S ]]; then echo '[{"config_path": "fake", "id": "fake1", "pid": 1}]'; else echo 'No running instances for "fake"'; fi ;;
+  kill) rm -f "$S" ;;
+  -p) [[ ${WAYLAND_DISPLAY:-} == wayland-rd-test ]] || exit 1     # needs the session's display, like the real one
+      echo "$2" > "$S" ;;
+  *) exit 1 ;;
+esac

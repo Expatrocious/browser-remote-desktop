@@ -8,7 +8,7 @@
 - 5 wrong passwords lock logins for 15 minutes. Sessions last 12 hours.
 - /websockify pipes the browser's WebSocket to wayvnc's private unix socket.
 """
-import asyncio, base64, hashlib, hmac, html, json, os, re, secrets, time
+import asyncio, base64, hashlib, hmac, html, json, os, re, secrets, shutil, time
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
@@ -22,6 +22,10 @@ RUNTIME = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / 
 VNC_SOCK = Path(os.environ.get("RD_VNC_SOCK", str(RUNTIME / "vnc.sock")))
 WAYVNC_CTL = Path(os.environ.get("RD_WAYVNC_CTL", str(RUNTIME / "wayvnc-ctl.sock")))
 CLIENT = Path(__file__).resolve().parent / "client"
+# helpers that talk to the desktop (the tests swap in fakes)
+HYPRCTL = os.environ.get("RD_HYPRCTL", "hyprctl")
+QS = os.environ.get("RD_QS", "qs")
+BUSCTL = os.environ.get("RD_BUSCTL", "busctl")
 SESSION_TTL = 12 * 3600
 MAX_FAILS, LOCK_SECS = 5, 15 * 60
 COOKIE = "rd_session"
@@ -536,24 +540,160 @@ async def displays_set(request):
     return web.json_response({"ok": True})
 
 
+async def run(*args, env=None, capture=True, timeout=3):
+    """Run a helper program: (exit code, output). Raises OSError or asyncio.TimeoutError."""
+    proc = await asyncio.create_subprocess_exec(
+        *args, env=env, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE if capture else asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise
+    return proc.returncode, out or b""
+
+
+# The bridge starts at boot, before the desktop session exists, so its own environment has no
+# WAYLAND_DISPLAY or HYPRLAND_INSTANCE_SIGNATURE (12/1: hyprctl answered "HYPRLAND_INSTANCE_SIGNATURE
+# not set!", so /cursor never worked). The session puts them in the systemd user manager when it
+# starts; helpers get them from there, fresh after a re-login.
+SESSION_KEYS = ("WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DISPLAY", "QT_QPA_PLATFORM",
+                "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE", "XCURSOR_THEME", "XCURSOR_SIZE")
+_session_env = {"at": 0.0, "env": None}
+
+
+async def session_env():
+    now = time.monotonic()
+    if _session_env["env"] is None or now - _session_env["at"] > 10:
+        env = dict(os.environ)
+        try:
+            code, out = await run(BUSCTL, "--user", "--json=short", "get-property", "org.freedesktop.systemd1",
+                                  "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager", "Environment")
+            for kv in (json.loads(out).get("data") or []) if code == 0 else []:
+                k, _, v = str(kv).partition("=")
+                if k in SESSION_KEYS:
+                    env[k] = v
+        except (OSError, ValueError, AttributeError, asyncio.TimeoutError):
+            pass
+        _session_env.update(at=now, env=env)
+    return _session_env["env"]
+
+
+async def hypr(what):
+    """hyprctl's JSON answer (ValueError when it has none, e.g. no Hyprland session)."""
+    _, out = await run(HYPRCTL, "-j", what, env=await session_env())
+    return json.loads(out)
+
+
+async def shared_monitor():
+    """hyprctl's record of the monitor wayvnc shares: the captured output, else the first one."""
+    mons = await hypr("monitors")
+    name = None
+    try:
+        name = next((o.get("name") for o in await wayvncctl("output-list") or [] if o.get("captured")), None)
+    except (OSError, ValueError, AttributeError, asyncio.TimeoutError):
+        pass
+    return next((m for m in mons if m.get("name") == name), None) or min(mons, key=lambda m: m["id"])
+
+
+HELPER_ERRORS = (OSError, ValueError, KeyError, TypeError, AttributeError, IndexError, asyncio.TimeoutError)
+
+
 async def cursor_pos(request):
-    """Where the pointer is on the shared screen, so trackpad mode starts there."""
+    """Where the pointer is on the shared screen, in its pixels, so trackpad mode starts there."""
     if not valid_session(request):
         raise web.HTTPForbidden()
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "hyprctl", "-j", "cursorpos", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        pos = json.loads((await asyncio.wait_for(proc.communicate(), 3))[0])
-        proc = await asyncio.create_subprocess_exec(
-            "hyprctl", "-j", "monitors", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-        mons = json.loads((await asyncio.wait_for(proc.communicate(), 3))[0])
-        # wayvnc shares the first output; report the pointer relative to it, in its pixels
-        m = min(mons, key=lambda m: m["id"])
-        x = (pos["x"] - m["x"]) * m["scale"]
-        y = (pos["y"] - m["y"]) * m["scale"]
-        return web.json_response({"x": round(x), "y": round(y)})
-    except (OSError, ValueError, KeyError, asyncio.TimeoutError):
+        pos = await hypr("cursorpos")
+        m = await shared_monitor()
+        s = float(m["scale"])
+        return web.json_response({"x": round((pos["x"] - m["x"]) * s), "y": round((pos["y"] - m["y"]) * s)})
+    except HELPER_ERRORS:
         return web.json_response({}, status=503)
+
+
+async def active_window(request):
+    """The focused window's place on the shared screen, in its pixels (the phone frames the window
+    picked in "show all windows"). Empty when no window there has the focus."""
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    try:
+        w = await hypr("activewindow")
+        m = await shared_monitor()
+        if not isinstance(w, dict) or not w.get("address") or w.get("monitor") != m.get("id"):
+            return web.json_response({})
+        s = float(m["scale"])
+        (ax, ay), (ww, wh) = w["at"], w["size"]
+        return web.json_response({"address": str(w["address"])[:40], "x": round((ax - m["x"]) * s),
+                                  "y": round((ay - m["y"]) * s), "w": round(ww * s), "h": round(wh * s)})
+    except HELPER_ERRORS:
+        return web.json_response({}, status=503)
+
+
+# ---- show all windows (12/1): the desktop's Mission Control style overview, opened from the phone ----
+def overview_qml():
+    """The desktop's own overview (the one its shortcut opens) if it has one, else the bundled copy."""
+    env = os.environ.get("RD_OVERVIEW_QML")
+    for p in [Path(env)] if env else [Path.home() / ".config/show-all-windows/shell.qml",
+                                      Path(__file__).resolve().parent / "overview/shell.qml"]:
+        if p.is_file():
+            return p
+    return None
+
+
+async def overview_is_open(qml):
+    _, out = await run(QS, "list", "--json", "-p", str(qml), env=await session_env())
+    try:
+        found = json.loads(out)
+    except ValueError:
+        return False                       # 'No running instances for "..."'
+    return isinstance(found, list) and len(found) > 0
+
+
+overview_lock = asyncio.Lock()
+
+
+async def overview_get(request):
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    qml = overview_qml()
+    if not qml or not shutil.which(QS):
+        return web.json_response({"available": False, "open": False})
+    try:
+        return web.json_response({"available": True, "open": await overview_is_open(qml)})
+    except (OSError, asyncio.TimeoutError):
+        return web.json_response({"available": False, "open": False})
+
+
+async def overview_post(request):
+    """{"action": "open"} answers once it is up; picking a window (or tapping the backdrop) closes it."""
+    require_write_request(request)
+    try:
+        action = (await request.json()).get("action")
+    except (ValueError, AttributeError):
+        raise web.HTTPBadRequest(text="bad request body")
+    if action not in ("open", "close"):
+        raise web.HTTPBadRequest(text="unknown action")
+    qml = overview_qml()
+    if not qml or not shutil.which(QS):
+        return web.json_response({"ok": False, "open": False}, status=503)
+    async with overview_lock:
+        try:
+            env = await session_env()
+            if action == "close":
+                await run(QS, "kill", "-p", str(qml), env=env)
+            elif not await overview_is_open(qml):
+                # the same command line as the desktop's own shortcut, so either one closes it;
+                # SHOW_ALL_WINDOWS_TOUCH asks for tiles as big as the screen allows (finger-sized)
+                await run("setsid", "-f", QS, "-p", str(qml), env={**env, "SHOW_ALL_WINDOWS_TOUCH": "1"}, capture=False)
+            for _ in range(30):                         # Quickshell takes a moment to start or quit
+                if await overview_is_open(qml) == (action == "open"):
+                    break
+                await asyncio.sleep(0.1)
+            return web.json_response({"ok": True, "open": await overview_is_open(qml)})
+        except (OSError, asyncio.TimeoutError):
+            return web.json_response({"ok": False, "open": False}, status=503)
 
 
 async def session_check(request):
@@ -674,6 +814,9 @@ def main():
         web.get("/{name:apple-touch-icon\\.png|rd-icon-192\\.png|rd-icon-512\\.png}", public_icon),
         web.get("/rd/{path:.+}", client_file),
         web.get("/api/displays", displays_get),
+        web.get("/api/window", active_window),
+        web.get("/api/overview", overview_get),
+        web.post("/api/overview", overview_post),
         web.get("/api/audio", audio_ws),
         web.get("/api/files", files_list),
         web.get("/api/download", files_download),
