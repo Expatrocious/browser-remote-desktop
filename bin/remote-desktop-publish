@@ -1,0 +1,39 @@
+#!/bin/bash
+# Choose who can reach the browser remote desktop page (127.0.0.1:6080).
+#
+#   remote-desktop-publish private   only devices signed in to your Tailscale
+#   remote-desktop-publish public    anyone with the link, from any browser
+#                                    (the password page is then on the internet)
+#   remote-desktop-publish off       nobody but this computer
+#   remote-desktop-publish status    show the current address
+#
+# Needs Tailscale signed in first: tailscale up
+set -e
+
+if ! tailscale status >/dev/null 2>&1; then
+  echo "Tailscale is not signed in yet. Run: tailscale up" >&2
+  exit 1
+fi
+
+case "${1:-status}" in
+private)
+  tailscale funnel --https=443 off >/dev/null 2>&1 || true
+  tailscale serve --bg 6080
+  ;;
+public)
+  tailscale serve --https=443 off >/dev/null 2>&1 || true
+  tailscale funnel --bg 6080
+  ;;
+off)
+  tailscale funnel --https=443 off >/dev/null 2>&1 || true
+  tailscale serve --https=443 off >/dev/null 2>&1 || true
+  echo "Remote desktop is no longer published."
+  ;;
+status) ;;
+*)
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
+  exit 2
+  ;;
+esac
+
+tailscale serve status 2>/dev/null || true

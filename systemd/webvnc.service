@@ -1,0 +1,16 @@
+[Unit]
+Description=Browser remote desktop (noVNC behind a password, 127.0.0.1:6080)
+# Independent of wayvnc on purpose (no ordering between them: that formed a cycle with
+# graphical-session.target and systemd dropped wayvnc's start job after a re-login).
+# The bridge starts wayvnc itself if a browser connects while it is down.
+After=network.target
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=/usr/bin/python3 -I %h/.local/share/remote-desktop/webvnc.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

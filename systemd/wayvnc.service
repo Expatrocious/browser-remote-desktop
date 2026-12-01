@@ -1,0 +1,20 @@
+[Unit]
+Description=wayvnc: share the Hyprland screen on a private unix socket (browser remote desktop)
+PartOf=graphical-session.target
+After=graphical-session.target
+# never give up: it is restarted until the desktop session is there
+StartLimitIntervalSec=0
+
+[Service]
+ExecStartPre=/usr/bin/mkdir -p -m 700 %t/remote-desktop
+# wait (up to 20 s) for the Wayland display of the session
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 40); do [ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && exit 0; sleep 0.5; done; exit 1'
+ExecStartPre=/usr/bin/rm -f %t/remote-desktop/vnc.sock %t/remote-desktop/wayvnc-ctl.sock
+# the wrapper adds the remote desktop's keyboard layout (US plus extra characters) and falls
+# back to plain US if that layout ever fails to compile
+ExecStart=%h/.local/share/remote-desktop/start-wayvnc --unix-socket -S %t/remote-desktop/wayvnc-ctl.sock %t/remote-desktop/vnc.sock
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

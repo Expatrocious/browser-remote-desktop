@@ -1,0 +1,25 @@
+#!/bin/bash
+# End-to-end tests for the remote desktop client. Never touches the real desktop:
+# a fake RFB server stands in for wayvnc, a throwaway bridge runs on 127.0.0.1:6091
+# (test password in test.scrypt) and a headless Chromium on 127.0.0.1:9333 drives it.
+# Usage: tests/run.sh   (needs chromium, python3-aiohttp and noVNC; see README)
+set -u
+D="$(cd "$(dirname "$0")" && pwd)"
+W="$(mktemp -d -t rd-tests-XXXXXX)"
+cleanup() {
+  pkill -f "fake_rfb.py $W/fake.sock" 2>/dev/null
+  [[ -n ${BRIDGE:-} ]] && kill "$BRIDGE" 2>/dev/null
+  pkill -f -- "--user-data-dir=$W/profile" 2>/dev/null
+  sleep 0.5; rm -rf "$W"
+}
+trap cleanup EXIT
+rm -f "$D/rfb.log" "$D/clip.txt"
+setsid python3 -I "$D/fake_rfb.py" "$W/fake.sock" "$D/rfb.log" "$D/clip.txt" > "$W/fake.out" 2>&1 &
+sleep 0.5
+RD_PORT=6091 RD_HASH_FILE="$D/test.scrypt" RD_VNC_SOCK="$W/fake.sock" \
+  python3 -I "$D/../webvnc.py" > "$W/webvnc.out" 2>&1 &
+BRIDGE=$!
+setsid chromium --headless=new --remote-debugging-port=9333 --user-data-dir="$W/profile" --no-first-run \
+  --disable-gpu --autoplay-policy=no-user-gesture-required about:blank > "$W/chrome.out" 2>&1 &
+sleep 3
+cd "$D" && timeout 600 python3 -I run_tests.py

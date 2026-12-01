@@ -1,0 +1,1180 @@
+#!/usr/bin/env python3
+"""End-to-end tests for the CRD-style client against fake_rfb.py (never the real desktop)."""
+import asyncio, json, os, sys
+from pathlib import Path
+import aiohttp
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = os.path.join(HERE, "rfb.log")
+CLIP = os.path.join(HERE, "clip.txt")
+BASE = "http://127.0.0.1:6091"
+PASSWORD = "crd-test-pass-1"
+IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 "
+             "(KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1")
+
+results = []
+skipped = []
+# The full keyboard layout is generated per machine (keymap/make-keymap.py, Hyprland only) when wayvnc
+# starts; a fresh checkout ships the plain-US default, so the tests that need the layout are skipped.
+HAS_LAYOUT = "new Set()" not in (Path(__file__).resolve().parent.parent / "client/keymap-extras.js").read_text()
+
+
+def skip(name, why):
+    skipped.append(name)
+    print("SKIP " + name + "  -- " + why)
+
+
+def check(name, ok, detail=""):
+    results.append((name, bool(ok), detail))
+    print(("PASS " if ok else "FAIL ") + name + (("  -- " + detail) if detail and not ok else ""))
+
+
+def log_lines():
+    try:
+        return [json.loads(l) for l in open(LOG)]
+    except FileNotFoundError:
+        return []
+
+
+class CDP:
+    def __init__(self, ws):
+        self.ws, self.n, self.errors, self.pending = ws, 0, [], {}
+
+    async def reader(self):
+        async for msg in self.ws:
+            d = json.loads(msg.data)
+            if "id" in d and d["id"] in self.pending:
+                self.pending.pop(d["id"]).set_result(d)
+            elif d.get("method") == "Runtime.exceptionThrown":
+                self.errors.append(d["params"]["exceptionDetails"].get("exception", {}).get("description", "exception"))
+            elif d.get("method") == "Runtime.consoleAPICalled" and d["params"]["type"] == "error":
+                self.errors.append(" ".join(str(a.get("value", a.get("description", ""))) for a in d["params"]["args"]))
+
+    async def call(self, method, **params):
+        self.n += 1
+        fut = asyncio.get_running_loop().create_future()
+        self.pending[self.n] = fut
+        await self.ws.send_json({"id": self.n, "method": method, "params": params})
+        d = await asyncio.wait_for(fut, 20)
+        if "error" in d:
+            raise RuntimeError(f"{method}: {d['error']}")
+        return d.get("result", {})
+
+    async def js(self, expr):
+        r = await self.call("Runtime.evaluate", expression=expr, returnByValue=True, awaitPromise=True)
+        if "exceptionDetails" in r:
+            raise RuntimeError("JS: " + r["exceptionDetails"].get("text", "") + " " + str(r["exceptionDetails"].get("exception", {}).get("description", "")))
+        return r.get("result", {}).get("value")
+
+    async def touch(self, kind, pts):
+        await self.call("Input.dispatchTouchEvent", type=kind,
+                        touchPoints=[{"x": x, "y": y, "id": i, "radiusX": 4, "radiusY": 4} for i, (x, y) in enumerate(pts)])
+
+    async def swipe(self, pts0, dx, dy, steps=10, delay=0.02):
+        await self.touch("touchStart", pts0)
+        for i in range(1, steps + 1):
+            await self.touch("touchMove", [(x + dx * i / steps, y + dy * i / steps) for x, y in pts0])
+            await asyncio.sleep(delay)
+        await self.touch("touchEnd", [])
+
+    async def tap(self, pts, hold=0.05):
+        await self.touch("touchStart", pts)
+        await asyncio.sleep(hold)
+        await self.touch("touchEnd", [])
+
+    # synthetic multi-touch built in the page (headless Chromium's CDP emulation drops
+    # touchstart/touchend for extra fingers; real phones send them all)
+    async def jtouch(self, kind, active, changed):
+        await self.js("""(() => { const L = document.getElementById('rd-layer');
+          const mk = ([id, x, y]) => new Touch({identifier: id, target: L, clientX: x, clientY: y, radiusX: 4, radiusY: 4});
+          const t = %s.map(mk), c = %s.map(mk);
+          L.dispatchEvent(new TouchEvent(%s, {touches: t, targetTouches: t, changedTouches: c, cancelable: true, bubbles: true}));
+          return true; })()""" % (json.dumps(active), json.dumps(changed), json.dumps(kind)))
+
+    async def jtap(self, pts, hold=0.06):
+        fingers = [[i + 10, x, y] for i, (x, y) in enumerate(pts)]
+        await self.jtouch("touchstart", fingers, fingers)
+        await asyncio.sleep(hold)
+        await self.jtouch("touchend", [], fingers)
+
+    async def jswipe(self, pts, dx, dy, steps=10, delay=0.02, spread=0):
+        fingers = [[i + 10, x, y] for i, (x, y) in enumerate(pts)]
+        await self.jtouch("touchstart", fingers, fingers)
+        cur = fingers
+        for k in range(1, steps + 1):
+            cur = [[f[0], f[1] + dx * k / steps + (spread * k / steps) * (1 if i else -1), f[2] + dy * k / steps] for i, f in enumerate(fingers)]
+            await self.jtouch("touchmove", cur, cur)
+            await asyncio.sleep(delay)
+        await self.jtouch("touchend", [], cur)
+
+    async def mouse(self, kind, x, y, button="none", buttons=0, **kw):
+        await self.call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button=button, buttons=buttons,
+                        clickCount=1 if kind in ("mousePressed", "mouseReleased") else 0, pointerType="mouse", **kw)
+
+    async def key(self, key, code, vk, text=None, modifiers=0):
+        await self.call("Input.dispatchKeyEvent", type="keyDown" if text else "rawKeyDown", key=key, code=code,
+                        windowsVirtualKeyCode=vk, text=text or "", modifiers=modifiers)
+        await self.call("Input.dispatchKeyEvent", type="keyUp", key=key, code=code, windowsVirtualKeyCode=vk, modifiers=modifiers)
+
+
+def since(mark, t=None):
+    out = log_lines()[mark:]
+    return [e for e in out if t is None or e["t"] in (t if isinstance(t, tuple) else (t,))]
+
+
+async def settle(s=0.35):
+    await asyncio.sleep(s)
+
+
+def masks(evts):
+    return [e["mask"] for e in evts]
+
+
+async def phone_tests(cdp):
+    await cdp.call("Emulation.setUserAgentOverride", userAgent=IPHONE_UA, platform="iPhone")
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=3, mobile=True)
+    await cdp.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    await cdp.call("Page.navigate", url=BASE + "/login")
+    await asyncio.sleep(1.2)
+    await cdp.js(f"(() => {{ const i = document.querySelector('input[name=password]'); if (i) {{ i.value = {json.dumps(PASSWORD)}; document.querySelector('form').submit(); }} return true; }})()")
+    ok = False
+    for _ in range(40):
+        await asyncio.sleep(0.4)
+        try:
+            ok = await cdp.js("!!(window.__rd && __rd.connected() && document.getElementById('rd-layer').classList.contains('on'))")
+        except RuntimeError:
+            ok = False
+        if ok:
+            break
+    await cdp.call("Page.bringToFront")   # headless Chromium can leave the tab hidden after navigating (no frames, touch never acked)
+    check("phone: page connects and input layer is on", ok)
+    if not ok:
+        return
+    await settle(0.8)
+    check("phone: noVNC control bar hidden", await cdp.js("getComputedStyle(document.getElementById('noVNC_control_bar_anchor')).display") == "none")
+    check("phone: edge tab present", await cdp.js("!!document.getElementById('rd-handle')"))
+    check("phone: PWA manifest linked", await cdp.js("!!document.querySelector('link[rel=manifest]')"))
+    check("phone: viewport-fit=cover", "viewport-fit=cover" in (await cdp.js("document.querySelector('meta[name=viewport]').content")))
+    check("phone: trackpad mode default", await cdp.js("__rd.mode()") == "trackpad")
+    await cdp.js("__rd.cursor.x = 960; __rd.cursor.y = 540; __rd.renderCursor(); true")
+
+    # 1. swipe right moves the cursor (no buttons)
+    m = len(log_lines())
+    await cdp.swipe([(150, 400)], 80, 0)
+    await settle()
+    ev = since(m, "ptr")
+    check("trackpad: swipe moves pointer right, no buttons", ev and all(e["mask"] == 0 for e in ev) and ev[-1]["x"] > 960, str(ev[-3:]))
+    cur = (ev[-1]["x"], ev[-1]["y"]) if ev else (0, 0)
+
+    # 2. tap = left click
+    m = len(log_lines())
+    await cdp.tap([(200, 420)])
+    await settle()
+    check("trackpad: tap = left click at cursor", masks(since(m, "ptr")) == [1, 0] and since(m, "ptr")[0]["x"] == cur[0], str(since(m, "ptr")))
+
+    # 3. two-finger tap = right click
+    m = len(log_lines())
+    await cdp.jtap([(180, 420), (230, 420)])
+    await settle()
+    check("trackpad: 2-finger tap = right click", masks(since(m, "ptr")) == [4, 0], str(since(m, "ptr")))
+
+    # 4. three-finger tap = middle click
+    m = len(log_lines())
+    await cdp.jtap([(150, 420), (200, 420), (250, 420)])
+    await settle()
+    check("trackpad: 3-finger tap = middle click", masks(since(m, "ptr")) == [2, 0], str(since(m, "ptr")))
+
+    # 5. touch and hold until the gray circle, then drag
+    m = len(log_lines())
+    await cdp.touch("touchStart", [(200, 500)])
+    await asyncio.sleep(0.7)
+    ring_on = await cdp.js("document.getElementById('rd-press-ring').classList.contains('on')")
+    for i in range(1, 11):
+        await cdp.touch("touchMove", [(200 + 6 * i, 500)])
+        await asyncio.sleep(0.03)
+    await cdp.touch("touchEnd", [])
+    await settle()
+    ev = since(m, "ptr")
+    held = [e for e in ev if e["mask"] == 1]
+    check("trackpad: hold shows gray circle", ring_on)
+    check("trackpad: hold-then-drag keeps left button down while moving", len(held) >= 3 and held[-1]["x"] > held[0]["x"] and ev[-1]["mask"] == 0, str(ev[:2] + ev[-2:]))
+
+    # 6. two-finger swipe up = scroll down (content follows fingers)
+    m = len(log_lines())
+    await cdp.jswipe([(170, 500), (230, 500)], 0, -120, steps=12)
+    await settle()
+    ms = masks(since(m, "ptr"))
+    check("trackpad: 2-finger swipe up scrolls down (button 5)", ms.count(16) >= 2 and 8 not in ms, str(ms))
+
+    # 7. pinch zooms the view
+    await cdp.jswipe([(170, 420), (220, 420)], 0, 0, steps=15, spread=90)
+    await settle()
+    z = await cdp.js("__rd.view.zoom")
+    check("trackpad: pinch zooms in", z and z > 2, f"zoom={z}")
+    await cdp.js("__rd.fitScreen(); true")
+
+    # 8. three-finger swipe down opens the session menu
+    await cdp.jswipe([(140, 300), (195, 300), (250, 300)], 0, 120, steps=10)
+    await settle()
+    check("gesture: 3-finger swipe down opens menu", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+
+    # 9. Send keys: Super + Space
+    m = len(log_lines())
+    await cdp.js("""(() => { for (const d of document.querySelectorAll('#rd-panel details')) d.open = true;
+      const b = [...document.querySelectorAll('.rd-key')].find(b => b.textContent.startsWith('Omarchy menu')); b.click(); return true; })()""")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("send keys: Super+Space sends Super down, space, release in reverse",
+          ks == [(0xffeb, True), (0x20, True), (0x20, False), (0xffeb, False)], str(ks))
+    m = len(log_lines())
+    await cdp.js("[...document.querySelectorAll('.rd-wsbtn')].find(b => b.getAttribute('aria-label') === 'Go to workspace 2').click(); true")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("send keys: workspace 2 = Super + 2", ks == [(0xffeb, True), (0x32, True), (0x32, False), (0xffeb, False)], str(ks))
+    m = len(log_lines())
+    await cdp.js("[...document.querySelectorAll('.rd-wsbtn')].find(b => b.getAttribute('aria-label') === 'Move window to workspace 3').click(); true")
+    await settle()
+    ev = [(e["t"], e["keysym"], e["down"], e.get("code")) for e in since(m, ("qkey", "key"))]
+    check("send keys: move window to 3 = Super + Shift + 3 (by key position)", [(k, d) for _, k, d, _ in ev] == [(0xffeb, True), (0xffe1, True), (0x33, True), (0x33, False), (0xffe1, False), (0xffeb, False)] and all(t == "qkey" for t, *_ in ev), str(ev))
+    m = len(log_lines())
+    await cdp.js("[...document.querySelectorAll('.rd-key')].find(b => b.textContent.startsWith('System menu')).click(); true")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("send keys: System menu = Super + Esc", ks == [(0xffeb, True), (0xff1b, True), (0xff1b, False), (0xffeb, False)], str(ks))
+    n = await cdp.js("document.querySelectorAll('#rd-panel .rd-key').length")
+    check("send keys: 22 shortcuts + 10 workspace buttons", n == 32, str(n))
+
+    # 10. clipboard desktop -> phone
+    with open(CLIP, "w") as f:
+        f.write("hello from desktop")
+    await asyncio.sleep(1.2)
+    got = await cdp.js("document.querySelector('#rd-panel textarea[readonly]').value")
+    dbg = await cdp.js("({state: __rd.rfb && __rd.rfb._rfbConnectionState, ui: document.getElementById('noVNC_clipboard_text') && document.getElementById('noVNC_clipboard_text').value})")
+    check("clipboard: desktop text appears in the menu", got == "hello from desktop", f"got={got!r} clipfile_left={os.path.exists(CLIP)} page={dbg} log_tail={[e['t'] for e in log_lines()[-4:]]}")
+    check("clipboard: offer toast shown", await cdp.js("document.getElementById('rd-toast').classList.contains('on') && document.getElementById('rd-toast').textContent.includes('Desktop copied')"))
+
+    # 11. clipboard phone -> desktop
+    m = len(log_lines())
+    await cdp.js("""(() => { const t = [...document.querySelectorAll('#rd-panel textarea')].find(t => !t.readOnly); t.value = 'text from phone';
+      [...document.querySelectorAll('#rd-panel .rd-btn')].find(b => b.textContent === 'Send').click(); return true; })()""")
+    await settle()
+    cuts = since(m, ("cut", "cut-ext"))
+    check("clipboard: Send puts text on desktop clipboard", any(c.get("text") == "text from phone" or c["t"] == "cut-ext" for c in cuts), str(cuts))
+
+    # 12. displays API
+    d = await cdp.js("fetch('/api/displays').then(r => r.json())")
+    check("displays: API lists outputs", isinstance(d, dict) and isinstance(d.get("outputs"), list) and len(d["outputs"]) >= 1, str(d))
+    st = await cdp.js("fetch('/api/displays', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{\"name\": \"HDMI-A-1\"}'}).then(r => r.status)")
+    check("displays: POST without CSRF header refused", st == 403, f"status={st}")
+    st = await cdp.js("fetch('/api/displays', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-RD-Request': '1'}, body: '{\"name\": \"NOPE-9\"}'}).then(r => r.status)")
+    check("displays: unknown output refused", st == 400, f"status={st}")
+
+    # 13. switch to touch mode in the menu, close it
+    await cdp.js("""(() => { [...document.querySelectorAll('#rd-panel .rd-seg button')].find(b => b.textContent === 'Touch').click();
+      document.querySelector('#rd-panel header .rd-icon-btn').click(); return true; })()""")
+    await settle()
+    check("menu: mode switched to touch and menu closed", await cdp.js("__rd.mode() === 'touch' && !document.getElementById('rd-panel').classList.contains('on')"))
+
+    # 14. touch mode tap clicks exactly there
+    exp = await cdp.js("(() => { const p = __rd.clientToFb(120, 380); return [Math.round(p.x), Math.round(p.y)]; })()")
+    m = len(log_lines())
+    await cdp.tap([(120, 380)])
+    await settle()
+    ev = since(m, "ptr")
+    clicks = [e for e in ev if e["mask"] in (1, 0)]
+    near = all(abs(e["x"] - exp[0]) <= 2 and abs(e["y"] - exp[1]) <= 2 for e in ev)
+    check("touch: tap clicks at the touched point", masks(ev)[-2:] == [1, 0] and near, f"exp={exp} got={ev}")
+
+    # 15. touch mode hold = right click
+    m = len(log_lines())
+    await cdp.tap([(160, 380)], hold=0.75)
+    await settle()
+    check("touch: touch-and-hold = right click", 4 in masks(since(m, "ptr")) and 1 not in masks(since(m, "ptr")), str(since(m, "ptr")))
+
+    # 16. touch mode drag = left-drag from the point
+    m = len(log_lines())
+    await cdp.swipe([(100, 300)], 90, 40, steps=10)
+    await settle()
+    ev = since(m, "ptr")
+    check("touch: drag = left button held while moving", [e for e in ev if e["mask"] == 1] and ev[-1]["mask"] == 0 and max(e["x"] for e in ev) > ev[0]["x"], str(ev[:2] + ev[-2:]))
+
+    # 17. hardware keyboard: 'a' reaches the desktop (focus kept on the canvas)
+    focused = await cdp.js("document.activeElement === __rd.rfb._canvas")
+    check("keyboard: canvas has focus after touch input", focused)
+    m = len(log_lines())
+    await cdp.key("a", "KeyA", 65, text="a")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keyboard: 'a' typed on a hardware keyboard", ks == [(0x61, True), (0x61, False)], str(ks))
+
+    # 18. Cmd (Meta) maps to Super even with noVNC's iOS key shuffle
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=4)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=0)
+    await settle()
+    q = since(m, ("qkey", "key"))
+    check("keyboard: left Cmd sends Super (not Alt)", q and q[0]["keysym"] == 0xffeb and all(e["keysym"] != 0xffe9 for e in q), str(q))
+
+    # 19. focus fallback: keys still arrive when the canvas lost focus
+    await cdp.js("document.activeElement && document.activeElement.blur(); true")
+    m = len(log_lines())
+    await cdp.key("b", "KeyB", 66, text="b")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keyboard: fallback forwards keys typed while nothing is focused", ks == [(0x62, True), (0x62, False)], str(ks))
+
+    # 20. sticky Ctrl from the extra keys bar applies to the next key only
+    await cdp.js("__rd.setSticky('Control', 1); __rd.focusRemote(); true")
+    m = len(log_lines())
+    await cdp.key("c", "KeyC", 67, text="c")
+    await cdp.key("d", "KeyD", 68, text="d")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keyboard: sticky Ctrl wraps only the next key",
+          ks == [(0xffe3, True), (0x63, True), (0x63, False), (0xffe3, False), (0x64, True), (0x64, False)], str(ks))
+
+    # 21. key mapping: map left Cmd to Ctrl
+    await cdp.js("__rd.settings.set('keymap', {MetaLeft: 'Control'}); true")
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91, modifiers=4)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Meta", code="MetaLeft", windowsVirtualKeyCode=91)
+    await settle()
+    q = since(m, ("qkey", "key"))
+    check("keyboard: key mapping Cmd -> Ctrl applies", q and q[0]["keysym"] == 0xffe3, str(q))
+    await cdp.js("__rd.settings.set('keymap', {}); true")
+
+    # 22. browser back gesture does not leave the session
+    await cdp.js("history.back(); true")
+    await asyncio.sleep(0.8)
+    check("history: back stays in the session", await cdp.js("location.pathname") == "/vnc.html")
+
+    check("phone: no JavaScript errors", not cdp.errors, " | ".join(cdp.errors[:5]))
+
+
+async def keyboard_bar_tests(cdp):
+    """11/23: the extra keys bar only shows while its switch is on; the phone keyboard
+    sends exactly what was typed (iOS once turned '!' into a backslash)."""
+    await cdp.js("__rd.setZoom(1); __rd.closePanel(); __rd.setMode('trackpad'); __rd.settings.set('keysbar', false); true")
+    await settle()
+    # A. switch off: opening the phone keyboard does not bring the bar
+    await cdp.js("__rd.showKeyboard(); true")
+    await settle()
+    st = await cdp.js("[document.getElementById('rd-keys').classList.contains('on'), document.activeElement && document.activeElement.id]")
+    check("keys bar: off stays hidden while the phone keyboard is open", st == [False, "noVNC_keyboardinput"], str(st))
+    # B. switch on (from the menu): shown; with the keyboard open; and gone again when off
+    await cdp.js("""(() => { __rd.openPanel(); for (const d of document.querySelectorAll('#rd-panel details')) d.open = true;
+      const row = [...document.querySelectorAll('#rd-panel .rd-row')].find(r => r.textContent.startsWith('Extra keys bar'));
+      row.querySelector('input[type=checkbox]').click(); return true; })()""")
+    await settle()
+    hidden_with_panel = await cdp.js("!document.getElementById('rd-keys').classList.contains('on')")
+    await cdp.js("__rd.closePanel(); true")
+    await settle()
+    on_closed = await cdp.js("document.getElementById('rd-keys').classList.contains('on')")
+    await cdp.js("__rd.showKeyboard(); true")
+    await settle()
+    on_open = await cdp.js("[document.getElementById('rd-keys').classList.contains('on'), document.querySelector('#rd-keys .kb').getAttribute('aria-label')]")
+    check("keys bar: switched on in the menu -> shown once the menu closes", hidden_with_panel and on_closed, f"{hidden_with_panel} {on_closed}")
+    check("keys bar: shown with the keyboard open, its button hides the keyboard", on_open == [True, "Hide keyboard"], str(on_open))
+    pad = await cdp.js("getComputedStyle(document.getElementById('rd-keys')).paddingBottom")
+    check("keys bar: no extra bottom padding unless it sits at the very bottom", pad in ("6px",) or not await cdp.js("document.getElementById('rd-keys').classList.contains('lifted')"), pad)
+    # C. typing on the phone keyboard sends exactly the characters
+    for text, want in (("!", [0x21]), ("Hi! ?", [0x48, 0x69, 0x21, 0x20, 0x3f]), ("\\", [0x5c]), ("@#$%", [0x40, 0x23, 0x24, 0x25])):
+        await cdp.js("document.getElementById('noVNC_keyboardinput').focus(); true")
+        m = len(log_lines())
+        await cdp.call("Input.insertText", text=text)
+        await settle()
+        ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+        exp = [x for k in want for x in ((k, True), (k, False))]
+        check(f"phone keyboard: {text!r} sends exactly {text!r}", ks == exp, str(ks))
+    val = await cdp.js("document.getElementById('noVNC_keyboardinput').value")
+    check("phone keyboard: hidden text box left untouched (nothing to mis-compare)", val == "_" * 99, repr(val[-10:]))
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Backspace", code="Backspace", windowsVirtualKeyCode=8)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Backspace", code="Backspace", windowsVirtualKeyCode=8)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("phone keyboard: backspace sends one BackSpace", ks == [(0xff08, True), (0xff08, False)], str(ks))
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r")
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("phone keyboard: return sends one Return", ks == [(0xff0d, True), (0xff0d, False)], str(ks))
+    attrs = await cdp.js("(() => { const b = document.getElementById('noVNC_keyboardinput'); return [b.getAttribute('autocorrect'), b.getAttribute('autocapitalize'), getComputedStyle(b).fontSize]; })()")
+    check("phone keyboard: autocorrect off, 16px (no iOS zoom)", attrs == ["off", "off", "16px"], str(attrs))
+    # D. sticky Shift from the bar still applies to the next typed character
+    await cdp.js("__rd.setSticky('Shift', 1); document.getElementById('noVNC_keyboardinput').focus(); true")
+    m = len(log_lines())
+    await cdp.call("Input.insertText", text="a")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("phone keyboard: sticky Shift wraps the next typed character", ks[:1] == [(0xffe1, True)] and (0x61, True) in ks and ks[-1] == (0xffe1, False), str(ks))
+    # E. switching the bar off hides it even with the keyboard open
+    await cdp.js("__rd.settings.set('keysbar', false); true")
+    await settle()
+    check("keys bar: switched off -> hidden at once", not await cdp.js("document.getElementById('rd-keys').classList.contains('on')"))
+    await cdp.js("__rd.hideKeyboard(); true")
+    await settle()
+
+
+# Safari on iOS makes up KeyboardEvent.code / keyCode for taps on the on-screen keyboard
+# from the character (WebKit: WebEvent.mm takes windowsKeyCodeForCharCode of
+# charactersIgnoringModifiers, PlatformEventFactoryIOS.mm turns that into code), so a
+# shifted symbol gets its unshifted key and no Shift: '!' -> Digit1, '?' -> Slash.
+def webkit_guess(ch):
+    if ch.isascii() and ch.isalpha():
+        return "Key" + ch.upper(), ord(ch.upper())
+    for d, s in zip("0123456789", ")!@#$%^&*("):
+        if ch in (d, s):
+            return "Digit" + d, 0x30 + int(d)
+    for chars, code, vk in ((";:", "Semicolon", 186), ("=+", "Equal", 187), (",<", "Comma", 188), ("-_", "Minus", 189),
+                            (".>", "Period", 190), ("/?", "Slash", 191), ("`~", "Backquote", 192), ("[{", "BracketLeft", 219),
+                            ("\\|", "Backslash", 220), ("]}", "BracketRight", 221), ("'\"", "Quote", 222)):
+        if ch in chars:
+            return code, vk
+    if ch == " ":
+        return "Space", 32
+    return "", 0          # no key for it at all (e.g. the euro sign): no code, keyCode 0
+
+
+async def ios_tap(cdp, ch, code=None, vk=None, modifiers=0):
+    """One tap on the iPhone's on-screen keyboard as Safari reports it: a keydown carrying the
+    guessed key, then (unless the keydown is cancelled) the text goes in, then keyup."""
+    g = webkit_guess(ch)
+    code = g[0] if code is None else code
+    vk = g[1] if vk is None else vk
+    await cdp.call("Input.dispatchKeyEvent", type="keyDown", key=ch, code=code, windowsVirtualKeyCode=vk,
+                   text=ch, unmodifiedText=ch, modifiers=modifiers)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key=ch, code=code, windowsVirtualKeyCode=vk, modifiers=modifiers)
+
+
+async def ios_keyboard_tests(cdp):
+    """11/24, user report: on the iPhone keyboard's 123 page '!' typed '/' (11/23: a backslash);
+    the #+= page worked. noVNC sent Safari's guessed key position (QEMU extended key event)
+    and wayvnc types the position, ignoring the character. The 11/23 tests typed with
+    Input.insertText, which has no keydown, so they never saw it."""
+    await cdp.js("__rd.setZoom(1); __rd.closePanel(); __rd.setMode('trackpad'); __rd.settings.set('keysbar', false);"
+                 " ['Control', 'Alt', 'Super', 'Shift'].forEach(n => __rd.setSticky(n, 0)); true")
+    await cdp.js("__rd.showKeyboard(); document.getElementById('noVNC_keyboardinput').focus(); true")
+    await settle()
+
+    async def keysym(cp):
+        return await cdp.js(f"import('/core/input/keysymdef.js').then(m => m.default.lookup({cp}))")
+
+    def sent(m):
+        return [(e["t"], e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+
+    # A. every key on the 123 and #+= pages (and letters, space): the character, never a key position
+    bad = []
+    for ch in "1234567890-/:;()$&@\".,?!'" + "[]{}#%^*+=_\\|~<>" + "aZ ":
+        m = len(log_lines())
+        await ios_tap(cdp, ch)
+        await settle(0.12)
+        ks = await keysym(ord(ch))
+        if sent(m) != [("key", ks, True), ("key", ks, False)]:
+            bad.append(f"{ch!r}: {sent(m)}")
+    check("iPhone keyboard: every 123 / #+= key types its own character, not Safari's guessed key", not bad, "; ".join(bad[:6]))
+    # 11/24: the desktop's keyboard now has € £ ¥ •, accents, Cyrillic... (keymap-extras.js lists them):
+    # they go out as characters like the rest, from a keydown + text the way iOS sends them
+    bad = []
+    for ch in "€£¥•éÉжЖёЁ№—…«»½★":
+        m = len(log_lines())
+        r = await cdp.js("""((ch) => { const b = document.getElementById('noVNC_keyboardinput');
+          const k = new KeyboardEvent('keydown', {key: ch, code: '', keyCode: 0, bubbles: true, cancelable: true});
+          b.dispatchEvent(k);
+          const i = new InputEvent('beforeinput', {inputType: 'insertText', data: ch, bubbles: true, cancelable: true});
+          b.dispatchEvent(i);
+          b.dispatchEvent(new KeyboardEvent('keyup', {key: ch, code: '', keyCode: 0, bubbles: true, cancelable: true}));
+          return [k.defaultPrevented, i.defaultPrevented]; })(%s)""" % json.dumps(ch))
+        await settle(0.12)
+        ks = await keysym(ord(ch))
+        if sent(m) != [("key", ks, True), ("key", ks, False)] or r != [False, True]:
+            bad.append(f"{ch!r}: sent={sent(m)} cancelled={r}")
+    if HAS_LAYOUT:
+        check("iPhone keyboard: € £ ¥ •, accents and Cyrillic are typed as characters", not bad, "; ".join(bad[:6]))
+        listed = await cdp.js("import('/rd/keymap-extras.js').then(m => [m.EXTRAS.size, ['€', '£', '¥', '•', 'ж', '😀'].map(c => m.EXTRAS.has(c))])")
+        check("keyboard: the desktop's extra characters are listed for the client (emoji are not)",
+              listed and listed[0] > 300 and listed[1] == [True, True, True, True, True, False], str(listed))
+    else:
+        for n in ("iPhone keyboard: € £ ¥ •, accents and Cyrillic are typed as characters",
+                  "keyboard: the desktop's extra characters are listed for the client (emoji are not)"):
+            skip(n, "no generated keyboard layout here (plain US); it is built on Hyprland when wayvnc starts")
+    # what the desktop's keyboard does not have (emoji, other scripts): nothing is sent, a toast offers to paste
+    # (synthetic events in the page: for non-ASCII keys Chromium's CDP fires no keydown, and it
+    # drops multi-code-point key text such as the heart emoji entirely)
+    bad = []
+    for ch in ("中", "😀", "❤️"):     # the last: a heart emoji, two code points
+        m = len(log_lines())
+        r = await cdp.js("""((ch) => { const b = document.getElementById('noVNC_keyboardinput');
+          const k = new KeyboardEvent('keydown', {key: ch, code: '', keyCode: 0, bubbles: true, cancelable: true});
+          b.dispatchEvent(k);
+          const i = new InputEvent('beforeinput', {inputType: 'insertText', data: ch, bubbles: true, cancelable: true});
+          b.dispatchEvent(i);
+          b.dispatchEvent(new KeyboardEvent('keyup', {key: ch, code: '', keyCode: 0, bubbles: true, cancelable: true}));
+          return [k.defaultPrevented, i.defaultPrevented, document.getElementById('rd-toast').textContent,
+                  !!document.querySelector('#rd-toast.on button')]; })(%s)""" % json.dumps(ch))
+        await settle(0.12)
+        # noVNC never saw the keydown (it would have cancelled it and sent a keysym the PC can't type)
+        if sent(m) or r[0] or not r[1] or ch not in (r[2] or "") or not r[3]:
+            bad.append(f"{ch!r}: sent={sent(m)} keydown/beforeinput cancelled={r[:2]} toast={r[2:]}")
+    check("iPhone keyboard: emoji and other scripts type nothing and offer to paste instead", not bad, "; ".join(bad))
+    m = len(log_lines())
+    await cdp.js("document.querySelector('#rd-toast button').click(); true")
+    await settle(1.0)        # the paste waits about two round trips (at least 300 ms) for the clipboard
+    cuts = since(m, ("cut", "cut-ext"))
+    keys = [(k, d) for _, k, d in sent(m)]
+    check("iPhone keyboard: 'Paste it' puts it on the PC clipboard, then Super+V (Omarchy's universal paste)",
+          len(cuts) == 1 and keys == [(0xffeb, True), (0x76, True), (0x76, False), (0xffeb, False)], f"{cuts} {keys}")
+    # B. the two reports: '!' arriving as the slash key (11/24) or the backslash key (11/23), with or without Shift
+    for code, vk, mods in (("Slash", 191, 0), ("Backslash", 220, 0), ("Digit1", 49, 0), ("Digit1", 49, 8)):
+        m = len(log_lines())
+        await ios_tap(cdp, "!", code, vk, mods)
+        await settle(0.12)
+        check(f"iPhone keyboard: '!' reported as {code}{' + Shift' if mods else ''} still types '!'",
+              sent(m) == [("key", 0x21, True), ("key", 0x21, False)], str(sent(m)))
+    val = await cdp.js("document.getElementById('noVNC_keyboardinput').value")
+    check("iPhone keyboard: hidden text box left untouched", val == "_" * 99, repr(val[-10:]))
+    # C. curly quotes from Smart Punctuation arrive as the straight ones a keyboard types
+    for ch, want in (("’", 0x27), ("“", 0x22)):
+        m = len(log_lines())
+        await ios_tap(cdp, ch)
+        await settle(0.12)
+        check(f"iPhone keyboard: curly {ch} types a straight quote", sent(m) == [("key", want, True), ("key", want, False)], str(sent(m)))
+    # D. named keys still work: Backspace and Return, one each
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Backspace", code="Backspace", windowsVirtualKeyCode=8)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Backspace", code="Backspace", windowsVirtualKeyCode=8)
+    await cdp.call("Input.dispatchKeyEvent", type="keyDown", key="Enter", code="Enter", windowsVirtualKeyCode=13, text="\r")
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Enter", code="Enter", windowsVirtualKeyCode=13)
+    await settle()
+    got = [(k, d) for _, k, d in sent(m)]
+    check("iPhone keyboard: Backspace and Return still send one each", got == [(0xff08, True), (0xff08, False), (0xff0d, True), (0xff0d, False)], str(got))
+    # E. a hardware keyboard's shortcut (Ctrl+C) with the text box focused still goes by physical key
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Control", code="ControlLeft", windowsVirtualKeyCode=17, modifiers=2)
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="c", code="KeyC", windowsVirtualKeyCode=67, modifiers=2)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="c", code="KeyC", windowsVirtualKeyCode=67, modifiers=2)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Control", code="ControlLeft", windowsVirtualKeyCode=17)
+    await settle()
+    got = [(e["t"], e["keysym"], e["down"], e.get("keycode")) for e in since(m, ("qkey", "key"))]
+    check("keyboard: Ctrl+C from a hardware keyboard still goes by physical key",
+          got == [("qkey", 0xffe3, True, 0x1d), ("qkey", 0x63, True, 0x2e), ("qkey", 0x63, False, 0x2e), ("qkey", 0xffe3, False, 0x1d)], str(got))
+    # F. sticky modifiers from the extra keys bar make a shortcut by key position (wayvnc would drop them otherwise)
+    await cdp.js("__rd.setSticky('Control', 1); __rd.setSticky('Shift', 1); true")
+    m = len(log_lines())
+    await ios_tap(cdp, "v")
+    await settle()
+    got = sent(m)
+    check("sticky Ctrl + Shift, then 'v' on the phone keyboard: Ctrl+Shift+V",
+          got == [("qkey", 0xffe3, True), ("qkey", 0xffe1, True), ("qkey", 0x76, True), ("qkey", 0x76, False), ("qkey", 0xffe1, False), ("qkey", 0xffe3, False)], str(got))
+    await cdp.js("__rd.setSticky('Control', 1); true")
+    m = len(log_lines())
+    await ios_tap(cdp, "!")
+    await settle()
+    evts = since(m, ("qkey", "key"))
+    got = [(e["t"], e["keysym"], e["down"]) for e in evts]
+    bang = [e.get("keycode") for e in evts if e["keysym"] == 0x21]
+    check("sticky Ctrl, then '!': Ctrl+Shift+1, like a keyboard",
+          got == [("qkey", 0xffe1, True), ("qkey", 0xffe3, True), ("qkey", 0x21, True), ("qkey", 0x21, False), ("qkey", 0xffe3, False), ("qkey", 0xffe1, False)]
+          and bang == [0x02, 0x02], f"{got} keycodes={bang}")
+    st = await cdp.js("JSON.stringify(__rd.sticky)")
+    check("sticky: one-shot modifiers clear after the shortcut", st == json.dumps({"Control": 0, "Alt": 0, "Shift": 0, "Super": 0}, separators=(",", ":")), st)
+    # G. a paste into the box is typed; undo gestures leave the box alone
+    m = len(log_lines())
+    r = await cdp.js("""(() => { const b = document.getElementById('noVNC_keyboardinput');
+      const p = new InputEvent('beforeinput', {inputType: 'insertFromPaste', data: 'ok?', cancelable: true, bubbles: true});
+      const u = new InputEvent('beforeinput', {inputType: 'historyUndo', cancelable: true, bubbles: true});
+      b.dispatchEvent(p); b.dispatchEvent(u); return [p.defaultPrevented, u.defaultPrevented]; })()""")
+    await settle()
+    got = [k for _, k, d in sent(m) if d]
+    check("iPhone keyboard: pasted text is typed, an undo gesture sends nothing", r == [True, True] and got == [0x6f, 0x6b, 0x3f], f"{r} {got}")
+    await cdp.js("__rd.hideKeyboard(); true")
+    await settle()
+
+
+async def tab_tests(cdp):
+    """11/24, user report: the orange tab on the right is really small and hard to press."""
+    await cdp.js("__rd.setZoom(1); __rd.closePanel(); __rd.settings.set('tabY', 0.5); __rd.settings.set('keysbar', false); __rd.settings.set('arrows', false); true")
+    await settle(0.5)
+    geo_js = """(() => { const h = document.getElementById('rd-handle'), g = h.querySelector('.grip');
+      const r = h.getBoundingClientRect(), q = g.getBoundingClientRect();
+      return {h: [r.left, r.top, r.width, r.height, r.right], g: [q.left, q.top, q.width, q.height, q.right], vw: innerWidth}; })()"""
+    await cdp.js("document.getElementById('rd-handle').classList.remove('peek'); true")
+    await asyncio.sleep(0.4)
+    geo = await cdp.js(geo_js)
+    h, g, vw = geo["h"], geo["g"], geo["vw"]
+    check("tab: pill is 12 x 84 px at the right edge", round(g[2]) == 12 and round(g[3]) == 84 and abs(g[4] - vw) < 1, str(geo))
+    check("tab: touch area 48 x 152 px reaching the screen edge", round(h[2]) == 48 and round(h[3]) == 152 and abs(h[4] - vw) < 1, str(geo))
+    # a tap whose finger wobbles 10 px still opens the menu (it used to count as a drag past 6 px)
+    x, y = g[0] + g[2] / 2, g[1] + g[3] / 2
+    await cdp.touch("touchStart", [(x, y)])
+    await cdp.touch("touchMove", [(x + 3, y + 5)])
+    await cdp.touch("touchMove", [(x + 2, y + 10)])
+    await asyncio.sleep(0.05)
+    await cdp.touch("touchEnd", [])
+    await asyncio.sleep(0.7)
+    check("tab: a tap that wobbles a little still opens the menu", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await cdp.js("__rd.closePanel(); true")
+    await settle(0.6)
+    # a clear drag moves it and leaves the menu shut
+    m = len(log_lines())
+    await cdp.swipe([(x, y)], 0, -80, steps=8)
+    await settle(0.5)
+    st = await cdp.js("[document.getElementById('rd-panel').classList.contains('on'), __rd.settings.get('tabY', 0.5)]")
+    check("tab: dragging it up moves it and does not open the menu", st[0] is False and st[1] < 0.45, str(st))
+    check("tab: touching it sends nothing to the desktop", not since(m, ("ptr", "qkey", "key")), str(since(m)[:4]))
+    await cdp.js("__rd.settings.set('tabY', 0.5); true")
+    # landscape iPhone with a safe area on both sides (a user screenshot: the pill sits ~60 px in from the edge)
+    try:
+        await cdp.call("Emulation.setSafeAreaInsetsOverride", insets={"top": 0, "left": 62, "right": 62, "bottom": 21})
+        insets = True
+    except RuntimeError as e:
+        insets = False
+        print("note: no safe-area emulation in this Chromium:", e)
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=912, height=420, deviceScaleFactor=3, mobile=True,
+                   screenOrientation={"type": "landscapePrimary", "angle": 90})
+    await settle(1.0)
+    await cdp.js("document.getElementById('rd-handle').classList.remove('peek'); __rd.closePanel(); true")
+    await asyncio.sleep(0.4)
+    geo = await cdp.js(geo_js)
+    h, g, vw = geo["h"], geo["g"], geo["vw"]
+    if insets:
+        check("tab (landscape): pill stays inside the safe area, touch area covers the strip to the edge",
+              abs(g[4] - (vw - 62)) < 1 and abs(h[4] - vw) < 1 and round(h[2]) == 48 + 62, str(geo))
+    for label, px in (("in the strip right of the pill", vw - 20), ("just left of the pill", g[0] - 25)):
+        m = len(log_lines())
+        await cdp.tap([(px, g[1] + g[3] / 2)], hold=0.06)
+        await asyncio.sleep(0.7)
+        ok = await cdp.js("document.getElementById('rd-panel').classList.contains('on')")
+        check(f"tab (landscape): a tap {label} opens the menu and clicks nothing", ok and not since(m, "ptr"), f"x={px} {since(m, 'ptr')[:2]}")
+        await cdp.js("__rd.closePanel(); true")
+        await settle(0.6)
+    if insets:
+        await cdp.call("Emulation.setSafeAreaInsetsOverride", insets={})
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=3, mobile=True)
+    await settle(1.0)
+
+
+async def arrow_pad_tests(cdp):
+    """11/23 (user requests): an arrow keys pad from the menu that shows and goes away, and an
+    edge tab that is easier to hit."""
+    await cdp.js("__rd.setZoom(1); __rd.closePanel(); __rd.hideKeyboard(); __rd.settings.set('keysbar', false); __rd.settings.set('arrows', false); __rd.settings.set('arrowsPos', null); true")
+    await settle()
+    vis = lambda: cdp.js("document.getElementById('rd-arrows').classList.contains('on')")
+    check("arrows: off by default (hidden)", not await vis())
+    # A. switch it on from the menu: hidden while the menu is open, shown once it closes
+    await cdp.js("""(() => { __rd.openPanel(); for (const d of document.querySelectorAll('#rd-panel details')) d.open = true;
+      const row = [...document.querySelectorAll('#rd-panel .rd-row')].find(r => r.textContent.startsWith('Arrow keys'));
+      row.querySelector('input[type=checkbox]').click(); return true; })()""")
+    await settle()
+    with_panel = await vis()
+    await cdp.js("__rd.closePanel(); true")
+    await settle()
+    check("arrows: switched on in the menu -> shown once the menu closes", (not with_panel) and await vis(), f"with panel: {with_panel}")
+    r = await cdp.js("(() => { const r = document.getElementById('rd-arrows').getBoundingClientRect(); return [r.left, r.top, r.right, r.bottom, innerWidth, innerHeight]; })()")
+    check("arrows: sits in the bottom-right corner, fully on screen", r[0] >= 0 and r[1] >= 0 and r[4] - 30 <= r[2] <= r[4] and r[5] - 30 <= r[3] <= r[5], str(r))
+    sz = await cdp.js("[...document.querySelectorAll('#rd-arrows .key')].map(b => { const r = b.getBoundingClientRect(); return Math.min(r.width, r.height); })")
+    check("arrows: four keys, each at least 48 px", len(sz) == 4 and min(sz) >= 48, str(sz))
+    ov = await cdp.js("""(() => { const bs = [...document.querySelectorAll('#rd-arrows > button')].map(b => b.getBoundingClientRect());
+      let n = 0; for (let i = 0; i < bs.length; i++) for (let j = i + 1; j < bs.length; j++) {
+        const a = bs[i], b = bs[j]; if (a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1) n++; }
+      const p = document.getElementById('rd-arrows').getBoundingClientRect();
+      const inside = bs.every(b => b.left >= p.left && b.right <= p.right + 0.5 && b.top >= p.top && b.bottom <= p.bottom + 0.5);
+      return [n, inside, bs.length]; })()""")
+    check("arrows: no buttons overlap, all inside the pad", ov == [0, True, 6], str(ov))
+    center = lambda sel: cdp.js(f"(() => {{ const r = document.querySelector({json.dumps(sel)}).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; }})()")
+    # B. hold Up: one press while the finger is down (the desktop repeats it), released on lift
+    up = await center('#rd-arrows .up')
+    m = len(log_lines())
+    await cdp.touch("touchStart", [up])
+    await asyncio.sleep(0.7)
+    during = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    lit = await cdp.js("(() => { const b = document.querySelector('#rd-arrows .up'); return b.classList.contains('held') && getComputedStyle(b).gridArea.startsWith('up'); })()")
+    await cdp.touch("touchEnd", [])
+    await settle()
+    after = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("arrows: holding Up keeps exactly one Up pressed (desktop does the repeat)", during == [(0xff52, True)] and lit, f"{during} lit={lit}")
+    check("arrows: lifting the finger releases Up", after == [(0xff52, True), (0xff52, False)], str(after))
+    check("arrows: taps never reach the desktop as clicks", not since(m, "ptr") or all(e["mask"] == 0 for e in since(m, "ptr")), str(since(m, "ptr"))[:200])
+    # C. each key sends its own arrow
+    for name, ks in (("left", 0xff51), ("down", 0xff54), ("right", 0xff53)):
+        p = await center(f'#rd-arrows .{name}')
+        m = len(log_lines())
+        await cdp.tap([p], hold=0.06)
+        await settle()
+        got = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+        check(f"arrows: {name} sends {name.capitalize()}", got == [(ks, True), (ks, False)], str(got))
+    # D. sticky Shift from the extra keys bar wraps an arrow (select text)
+    await cdp.js("__rd.setSticky('Shift', 1); true")
+    p = await center('#rd-arrows .right')
+    m = len(log_lines())
+    await cdp.tap([p], hold=0.06)
+    await settle()
+    got = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("arrows: sticky Shift + Right = Shift held around Right", got == [(0xffe1, True), (0xff53, True), (0xff53, False), (0xffe1, False)], str(got))
+    # E. phone keyboard stays open while tapping the pad
+    await cdp.js("__rd.showKeyboard(); true")
+    await settle()
+    p = await center('#rd-arrows .left')
+    await cdp.tap([p], hold=0.06)
+    await settle()
+    check("arrows: tapping a key keeps the phone keyboard open", await cdp.js("document.activeElement && document.activeElement.id") == "noVNC_keyboardinput")
+    await cdp.js("__rd.hideKeyboard(); true")
+    # F. with the extra keys bar on, the pad sits above it
+    await cdp.js("__rd.settings.set('keysbar', true); true")
+    await settle()
+    gap = await cdp.js("document.getElementById('rd-keys').getBoundingClientRect().top - document.getElementById('rd-arrows').getBoundingClientRect().bottom")
+    check("arrows: stays above the extra keys bar", gap is not None and gap >= 0, f"gap={gap}")
+    await cdp.js("__rd.settings.set('keysbar', false); true")
+    await settle()
+    # G. drag the grip to move it; the spot is remembered
+    g = await center('#rd-arrows .grip')
+    r0 = await cdp.js("(() => { const r = document.getElementById('rd-arrows').getBoundingClientRect(); return [r.left, r.top]; })()")
+    m = len(log_lines())
+    await cdp.swipe([g], -150, -300, steps=12)
+    await settle()
+    r1 = await cdp.js("(() => { const r = document.getElementById('rd-arrows').getBoundingClientRect(); return [r.left, r.top]; })()")
+    pos = await cdp.js("__rd.settings.get('arrowsPos', null)")
+    check("arrows: dragging the dots moves the pad", abs((r1[0] - r0[0]) + 150) < 12 and abs((r1[1] - r0[1]) + 300) < 12, f"{r0} -> {r1}")
+    check("arrows: new spot saved, and dragging sends no keys", bool(pos) and pos["x"] < 1 and pos["y"] < 1 and not since(m, ("qkey", "key")), f"{pos}")
+    await cdp.js("__rd.updateArrows(); true")
+    r2 = await cdp.js("(() => { const r = document.getElementById('rd-arrows').getBoundingClientRect(); return [r.left, r.top]; })()")
+    check("arrows: keeps its spot when redrawn", abs(r2[0] - r1[0]) <= 1 and abs(r2[1] - r1[1]) <= 1, f"{r1} vs {r2}")
+    # H. a held key is released if the page loses focus (never stuck down on the desktop)
+    up = await center('#rd-arrows .up')
+    m = len(log_lines())
+    await cdp.touch("touchStart", [up])
+    await asyncio.sleep(0.2)
+    await cdp.js("window.dispatchEvent(new Event('blur')); true")
+    await settle()
+    await cdp.touch("touchEnd", [])
+    await settle()
+    got = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("arrows: losing focus releases a held key (once)", got == [(0xff52, True), (0xff52, False)], str(got))
+    # I. its × hides it, turns the switch off and says how to get it back
+    x = await center('#rd-arrows .x')
+    await cdp.tap([x], hold=0.06)
+    await settle()
+    st = await cdp.js("[document.getElementById('rd-arrows').classList.contains('on'), __rd.settings.get('arrows', null), document.getElementById('rd-toast').textContent]")
+    await cdp.js("__rd.openPanel(); true")
+    sw = await cdp.js("[...document.querySelectorAll('#rd-panel .rd-row')].find(r => r.textContent.startsWith('Arrow keys')).querySelector('input').checked")
+    await cdp.js("__rd.closePanel(); true")
+    await settle()
+    check("arrows: its × hides it and switches it off in the menu", st[0] is False and st[1] is False and sw is False and "Input controls" in (st[2] or ""), f"{st} switch={sw}")
+    # J. edge tab: a bigger target, and a tap well inside it opens the menu
+    hr = await cdp.js("(() => { const r = document.getElementById('rd-handle').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")
+    check("tab: touch area 48 x 152 px (not noVNC's 128 px wide buttons)", 47 <= hr[2] <= 49 and 151 <= hr[3] <= 153, str(hr))
+    await cdp.tap([(hr[0] + 6, hr[1] + 12)], hold=0.06)
+    await settle()
+    check("tab: a tap near its far corner opens the menu", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await asyncio.sleep(0.6)
+    check("tab: ...and the menu stays open (the tap's own click does not close it)", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await cdp.js("__rd.closePanel(); true")
+    await settle(0.6)
+    await cdp.tap([(hr[0] + hr[2] - 3, hr[1] + hr[3] / 2)], hold=0.06)
+    await asyncio.sleep(0.7)
+    check("tab: a tap on the visible pill opens the menu and it stays open", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await cdp.tap([(10, 300)], hold=0.06)   # the strip of scrim left of the 92vw panel
+    await settle(0.5)
+    check("tab: tapping outside the menu still closes it", not await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await cdp.js("__rd.closePanel(); __rd.settings.set('arrowsPos', null); true")
+    await settle()
+
+
+async def mouse_tests(cdp):
+    cdp.errors.clear()
+    await cdp.call("Emulation.setTouchEmulationEnabled", enabled=False)
+    await cdp.call("Emulation.setUserAgentOverride", userAgent="Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/155.0 Safari/537.36")
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=1280, height=800, deviceScaleFactor=1, mobile=False)
+    await cdp.call("Page.navigate", url=BASE + "/")
+    ok = False
+    for _ in range(40):
+        await asyncio.sleep(0.4)
+        try:
+            ok = await cdp.js("!!(window.__rd && __rd.connected())")
+        except RuntimeError:
+            ok = False
+        if ok:
+            break
+    await cdp.call("Page.bringToFront")
+    check("mouse: page reconnects", ok)
+    if not ok:
+        return
+    await settle(0.8)
+    exp = await cdp.js("(() => { const p = __rd.clientToFb(640, 400); return [Math.round(p.x), Math.round(p.y)]; })()")
+    m = len(log_lines())
+    await cdp.mouse("mouseMoved", 640, 400)
+    await settle()
+    ev = since(m, "ptr")
+    check("mouse: hover move lands exactly under the pointer", ev and abs(ev[-1]["x"] - exp[0]) <= 1 and abs(ev[-1]["y"] - exp[1]) <= 1 and ev[-1]["mask"] == 0, f"exp={exp} got={ev[-2:]}")
+    check("mouse: local trackpad cursor hidden while a mouse is used", await cdp.js("!document.getElementById('rd-cursor').classList.contains('on') && document.getElementById('rd-layer').classList.contains('mouse')"))
+
+    for name, btn, bits, want in [("left", "left", 1, 1), ("right", "right", 2, 4), ("middle", "middle", 4, 2)]:
+        m = len(log_lines())
+        await cdp.mouse("mousePressed", 640, 400, button=btn, buttons=bits)
+        await cdp.mouse("mouseReleased", 640, 400, button=btn, buttons=0)
+        await settle()
+        check(f"mouse: {name} click", masks(since(m, "ptr"))[-2:] == [want, 0], str(since(m, "ptr")))
+
+    m = len(log_lines())
+    await cdp.mouse("mousePressed", 640, 400, button="back", buttons=8)
+    await cdp.mouse("mouseReleased", 640, 400, button="back", buttons=0)
+    await settle()
+    ev = since(m, "ptr")
+    check("mouse: back button sent as extended button 8", any(e["mask"] == 128 and e.get("ext") for e in ev), str(ev))
+    check("mouse: back button does not navigate", await cdp.js("location.pathname") == "/vnc.html")
+
+    m = len(log_lines())
+    await cdp.mouse("mouseWheel", 640, 400, deltaX=0, deltaY=120)
+    await settle()
+    ms = masks(since(m, "ptr"))
+    check("mouse: wheel down = button 5 steps", ms.count(16) == 2, str(ms))
+    m = len(log_lines())
+    await cdp.mouse("mouseWheel", 640, 400, deltaX=0, deltaY=-60)
+    await settle()
+    ms = masks(since(m, "ptr"))
+    check("mouse: wheel up = button 4", ms.count(8) == 1, str(ms))
+
+    m = len(log_lines())
+    await cdp.mouse("mousePressed", 500, 300, button="left", buttons=1)
+    for i in range(1, 6):
+        await cdp.mouse("mouseMoved", 500 + 20 * i, 300, button="left", buttons=1)
+        await asyncio.sleep(0.03)
+    await cdp.mouse("mouseReleased", 600, 300, button="left", buttons=0)
+    await settle()
+    ev = since(m, "ptr")
+    check("mouse: drag holds the left button while moving", len([e for e in ev if e["mask"] == 1]) >= 3 and ev[-1]["mask"] == 0, str(ev[:2] + ev[-2:]))
+    check("mouse: no JavaScript errors", not cdp.errors, " | ".join(cdp.errors[:5]))
+
+
+async def extra_phone_tests(cdp):
+    """Edge swipe, zoom bar/minimap on the phone (runs after phone_tests, touch mode reset)."""
+    await cdp.js("__rd.setMode('trackpad'); __rd.setZoom(1); __rd.closePanel(); true")
+    await settle()
+    # swipe in from the right edge opens the menu, sends no click
+    m = len(log_lines())
+    await cdp.jswipe([(386, 400)], -80, 0, steps=8)
+    await settle()
+    ok = await cdp.js("document.getElementById('rd-panel').classList.contains('on')")
+    check("edge: swipe in from the right edge opens the menu", ok)
+    check("edge: edge swipe sends no button press", all(e["mask"] == 0 for e in since(m, "ptr")), str(since(m, "ptr")))
+    await cdp.js("__rd.closePanel(); true")
+    await settle()
+    # tab is slim when idle
+    w = await cdp.js("(() => { const h = document.getElementById('rd-handle'); h.classList.remove('peek'); return Math.round(h.querySelector('.grip').getBoundingClientRect().width); })()")
+    await asyncio.sleep(0.3)
+    w = await cdp.js("Math.round(document.querySelector('#rd-handle .grip').getBoundingClientRect().width)")
+    check("tab: idle tab is a slim pill (12 px)", w == 12, f"width={w}")
+    # zoom to 3x -> zoom bar and minimap appear
+    await cdp.js("__rd.zoomTo(3); true")
+    await settle(0.8)
+    st = await cdp.js("({bar: document.getElementById('rd-zoombar').classList.contains('on'), map: document.getElementById('rd-minimap').classList.contains('on'), pct: document.querySelector('#rd-zoombar .pct').textContent})")
+    check("zoom: zoom bar and overview map shown when zoomed", st["bar"] and st["map"] and st["pct"] == "300%", str(st))
+    # drag on the minimap moves the view
+    r = await cdp.js("(() => { const r = document.querySelector('#rd-minimap canvas').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")
+    before = await cdp.js("[__rd.view.panX, __rd.view.panY]")
+    x, y = r[0] + r[2] * 0.9, r[1] + r[3] * 0.85
+    await cdp.js(f"""(() => {{ const m = document.getElementById('rd-minimap');
+      const ev = (t, x, y) => m.dispatchEvent(new PointerEvent(t, {{pointerId: 7, pointerType: 'touch', clientX: x, clientY: y, bubbles: true, cancelable: true}}));
+      ev('pointerdown', {x}, {y}); ev('pointermove', {x - 5}, {y - 2}); ev('pointerup', {x - 5}, {y - 2}); return true; }})()""")
+    await settle()
+    after = await cdp.js("[__rd.view.panX, __rd.view.panY]")
+    vis = await cdp.js("(() => { const p = __rd.clientToFb(innerWidth / 2, innerHeight / 2); return [p.x, p.y]; })()")
+    check("zoom: dragging the overview map moves the view there", after != before and vis[0] > 1920 * 0.7, f"before={before} after={after} center={vis}")
+    # idle: the overview map disappears completely (not just dimmed) and lets taps through
+    await asyncio.sleep(4.2)
+    st = await cdp.js("""(() => { const m = document.getElementById('rd-minimap'), cs = getComputedStyle(m);
+      const r = m.getBoundingClientRect(); const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {gone: m.classList.contains('gone'), vis: cs.visibility, op: cs.opacity, pe: cs.pointerEvents, hitMap: !!(hit && m.contains(hit)),
+              bar: document.getElementById('rd-zoombar').classList.contains('on')}; })()""")
+    check("zoom: overview map disappears when you stop zooming", st["gone"] and st["vis"] == "hidden" and st["op"] == "0" and st["pe"] == "none", str(st))
+    check("zoom: hidden map does not block taps on the desktop", not st["hitMap"], str(st))
+    check("zoom: zoom bar stays while zoomed in", st["bar"], str(st))
+    # zooming again brings it back
+    await cdp.js("__rd.zoomTo(3.2); true")
+    await settle(0.6)
+    st = await cdp.js("(() => { const m = document.getElementById('rd-minimap'), cs = getComputedStyle(m); return {gone: m.classList.contains('gone'), vis: cs.visibility, op: cs.opacity}; })()")
+    check("zoom: overview map comes back when you zoom again", not st["gone"] and st["vis"] == "visible" and st["op"] == "1", str(st))
+    await cdp.js("__rd.zoomTo(3); true")
+    # zoom bar buttons
+    await cdp.js("document.querySelector('#rd-zoombar [data-a=out]').click(); true")
+    await settle()
+    z = await cdp.js("__rd.view.zoom")
+    check("zoom: zoom-out button steps down", z and 2.4 < z < 2.6, f"zoom={z}")
+    await cdp.js("document.querySelector('#rd-zoombar [data-a=fit]').click(); true")
+    await settle()
+    check("zoom: fit button returns to the whole screen", await cdp.js("__rd.view.zoom") == 1)
+    await cdp.js("document.querySelector('#rd-zoombar [data-a=fit]').click(); true") if False else None
+    await cdp.js("__rd.zoomToggle(); true")
+    await settle()
+    z = await cdp.js("__rd.view.zoom")
+    check("zoom: toggle goes back to the last zoom level", z and 2.4 < z < 2.6, f"zoom={z}")
+    await cdp.js("__rd.setZoom(1); true")
+    mz, az = await cdp.js("[__rd.maxZoom(), __rd.actualZoom()]")
+    check("zoom: max zoom goes past actual size on a phone", mz and mz >= az * 1.4, f"max={mz} actual={az}")
+
+
+async def bugfix_phone_tests(cdp):
+    """Bug check 11/22: staggered finger lift, touchcancel, quiet re-measure."""
+    await cdp.js("__rd.setZoom(1); __rd.closePanel(); __rd.setMode('touch'); true")
+    await settle()
+    # A. touch mode: pinch, lift one finger first, the other slides -> no click/drag
+    m = len(log_lines())
+    a, b = [10, 170, 420], [11, 220, 420]
+    await cdp.jtouch("touchstart", [a, b], [a, b])
+    for k in range(1, 9):
+        a2, b2 = [10, 170 - 6 * k, 420], [11, 220 + 6 * k, 420]
+        await cdp.jtouch("touchmove", [a2, b2], [a2, b2]); await asyncio.sleep(0.02)
+    await cdp.jtouch("touchend", [a2], [b2])
+    for k in range(1, 6):
+        a3 = [10, a2[1] + 8 * k, 430]
+        await cdp.jtouch("touchmove", [a3], [a3]); await asyncio.sleep(0.02)
+    await cdp.jtouch("touchend", [], [a3])
+    await settle()
+    ev = since(m, "ptr")
+    check("bugfix: staggered lift after a pinch sends no click or drag (touch mode)", all(e["mask"] == 0 for e in ev), str(masks(ev)))
+    await cdp.js("__rd.setZoom(1); __rd.setMode('trackpad'); true")
+    await settle()
+    # B. a cancelled tap never clicks
+    m = len(log_lines())
+    f = [[10, 200, 500]]
+    await cdp.jtouch("touchstart", f, f); await asyncio.sleep(0.05)
+    await cdp.jtouch("touchcancel", [], f)
+    await settle()
+    ev = since(m, "ptr")
+    check("bugfix: touchcancel does not click", all(e["mask"] == 0 for e in ev), str(masks(ev)))
+    # ...but a normal tap still does
+    m = len(log_lines())
+    await cdp.jtap([(200, 500)])
+    await settle()
+    check("bugfix: normal tap still clicks", 1 in masks(since(m, "ptr")), str(masks(since(m, "ptr"))))
+    # C. a resize / keyboard re-measure does not bring the hidden overview map back
+    await cdp.js("__rd.zoomTo(3); true")
+    await asyncio.sleep(4.2)
+    gone0 = await cdp.js("document.getElementById('rd-minimap').classList.contains('gone')")
+    await cdp.js("window.dispatchEvent(new Event('resize')); if (window.visualViewport) visualViewport.dispatchEvent(new Event('resize')); true")
+    await settle(0.7)
+    gone1 = await cdp.js("document.getElementById('rd-minimap').classList.contains('gone')")
+    z = await cdp.js("__rd.view.zoom")
+    check("bugfix: resize keeps the overview map hidden (and the zoom)", gone0 and gone1 and 2.9 < z < 3.1, f"before={gone0} after={gone1} zoom={z}")
+    await cdp.js("__rd.setZoom(1); true")
+    await settle()
+
+
+async def bugfix_mouse_tests(cdp):
+    """Held mouse buttons are released when the window loses focus."""
+    await cdp.js("__rd.setZoom(1); true")
+    await cdp.mouse("mouseMoved", 600, 400)
+    await settle(0.2)
+    m = len(log_lines())
+    await cdp.mouse("mousePressed", 600, 400, button="left", buttons=1)
+    await settle(0.2)
+    await cdp.js("window.dispatchEvent(new Event('blur')); true")
+    await settle(0.2)
+    ev = since(m, "ptr")
+    check("bugfix: window blur releases a held mouse button", ev and ev[0]["mask"] == 1 and ev[-1]["mask"] == 0, str(masks(ev)))
+    await cdp.mouse("mouseReleased", 600, 400, button="left", buttons=0)
+    await settle(0.2)
+
+
+async def desktop_zoom_tests(cdp):
+    """Mouse/Mac style zoom: pinch-wheel, shortcuts, edge panning (desktop viewport)."""
+    await cdp.js("__rd.setZoom(1); true")
+    await settle()
+    # trackpad pinch = wheel with ctrlKey but no Ctrl key held -> local zoom, nothing sent
+    m = len(log_lines())
+    for _ in range(6):
+        await cdp.call("Input.dispatchMouseEvent", type="mouseWheel", x=640, y=400, deltaX=0, deltaY=-40, modifiers=2, pointerType="mouse")
+        await asyncio.sleep(0.03)
+    await settle()
+    z = await cdp.js("__rd.view.zoom")
+    sent = [e for e in since(m, "ptr") if e["mask"] in (8, 16)]
+    check("mac: trackpad pinch zooms the view locally", z and z > 1.5, f"zoom={z}")
+    check("mac: trackpad pinch is not sent as scroll", not sent, str(sent))
+    # real Ctrl + wheel still goes to the desktop
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Control", code="ControlLeft", windowsVirtualKeyCode=17, modifiers=2)
+    m = len(log_lines())
+    z0 = await cdp.js("__rd.view.zoom")
+    await cdp.call("Input.dispatchMouseEvent", type="mouseWheel", x=640, y=400, deltaX=0, deltaY=120, modifiers=2, pointerType="mouse")
+    await settle()
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Control", code="ControlLeft", windowsVirtualKeyCode=17)
+    await settle()
+    check("mac: real Ctrl+scroll goes to the desktop", 16 in masks(since(m, "ptr")) and await cdp.js("__rd.view.zoom") == z0, str(masks(since(m, "ptr"))))
+    # Ctrl+Alt+= / Ctrl+Alt+0 are local
+    await cdp.js("__rd.setZoom(1); __rd.focusRemote(); true")
+    m = len(log_lines())
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="=", code="Equal", windowsVirtualKeyCode=187, modifiers=3)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="=", code="Equal", windowsVirtualKeyCode=187, modifiers=3)
+    await settle()
+    z = await cdp.js("__rd.view.zoom")
+    keys = [e for e in since(m, ("qkey", "key")) if e["keysym"] in (0x3d, 0x2b)]
+    check("keys: Ctrl+Alt+= zooms in locally", z and z > 1.1, f"zoom={z}")
+    check("keys: Ctrl+Alt+= is not sent to the desktop", not keys, str(keys))
+    # edge panning: zoom 3x, park the mouse at the left edge, the view slides
+    await cdp.js("__rd.zoomTo(3, {x: 640, y: 400}); true")
+    await settle()
+    p0 = await cdp.js("__rd.view.panX")
+    m = len(log_lines())
+    await cdp.mouse("mouseMoved", 4, 400)
+    await asyncio.sleep(0.8)
+    p1 = await cdp.js("__rd.view.panX")
+    check("mouse: pushing against the left edge slides the view", p1 > p0 + 50, f"panX {p0} -> {p1}")
+    xs = [e["x"] for e in since(m, "ptr")]
+    check("mouse: desktop pointer follows while the view slides", len(xs) >= 3 and xs[-1] < xs[0], str(xs[:3] + xs[-3:]))
+    await cdp.mouse("mouseMoved", 640, 400)
+    await cdp.js("__rd.setZoom(1); true")
+    # tab: hover peeks, click opens the menu
+    hb = await cdp.js("(() => { const r = document.getElementById('rd-handle').getBoundingClientRect(); return [r.left + r.width - 3, r.top + r.height / 2]; })()")
+    await cdp.mouse("mouseMoved", hb[0], hb[1])
+    await cdp.mouse("mousePressed", hb[0], hb[1], button="left", buttons=1)
+    await cdp.mouse("mouseReleased", hb[0], hb[1], button="left", buttons=0)
+    await settle()
+    check("tab: clicking the tab opens the menu", await cdp.js("document.getElementById('rd-panel').classList.contains('on')"))
+    await cdp.js("__rd.closePanel(); true")
+
+
+async def file_tests(cdp):
+    import shutil
+    home = os.path.expanduser("~")
+    tdir = os.path.join(home, "Downloads", "rd-test-tmp")
+    shutil.rmtree(tdir, ignore_errors=True)
+    os.makedirs(tdir)
+    os.symlink("/etc", os.path.join(tdir, "etc-link"))
+    with open(os.path.join(tdir, "hello é.txt"), "w") as f:
+        f.write("hello from the PC")
+    try:
+        d = await cdp.js("fetch('/api/files?dir=Downloads/rd-test-tmp').then(r => r.json())")
+        names = [e["name"] for e in d.get("entries", [])]
+        check("files: lists a folder", "hello é.txt" in names, str(d))
+        check("files: symlink pointing outside home is hidden", "etc-link" not in names, str(names))
+        txt = await cdp.js("fetch('/api/download?path=' + encodeURIComponent('Downloads/rd-test-tmp/hello é.txt')).then(async r => [r.status, r.headers.get('content-disposition'), await r.text()])")
+        check("files: download returns the file with a UTF-8 filename", txt[0] == 200 and txt[2] == "hello from the PC" and "filename*=UTF-8''hello%20%C3%A9.txt" in (txt[1] or ""), str(txt))
+        for bad in ["../", ".config", "Downloads/../../etc", "Downloads/rd-test-tmp/etc-link"]:
+            st = await cdp.js(f"fetch('/api/files?dir=' + encodeURIComponent({json.dumps(bad)})).then(r => r.status)")
+            check(f"files: refuses {bad!r}", st in (403, 404), f"status={st}")
+        st = await cdp.js("fetch('/api/download?path=' + encodeURIComponent('Downloads/rd-test-tmp/etc-link/hostname')).then(r => r.status)")
+        check("files: refuses download through an escaping symlink", st in (403, 404), f"status={st}")
+        st = await cdp.js("fetch('/api/download?path=' + encodeURIComponent('.bashrc')).then(r => r.status)")
+        check("files: refuses hidden files", st == 403, f"status={st}")
+        # upload
+        st = await cdp.js("(() => { const f = new FormData(); f.append('file', new Blob(['x']), 'a.txt'); return fetch('/api/upload?dir=Downloads/rd-test-tmp', {method: 'POST', body: f}).then(r => r.status); })()")
+        check("files: upload without the request header is refused", st == 403, f"status={st}")
+        res = await cdp.js("""(() => { const f = new FormData();
+          f.append('file', new Blob(['first']), 'up.txt'); f.append('file', new Blob(['second']), '../evil.txt');
+          return fetch('/api/upload?dir=Downloads/rd-test-tmp', {method: 'POST', body: f, headers: {'X-RD-Request': '1'}}).then(r => r.json()); })()""")
+        files_now = sorted(os.listdir(tdir))
+        check("files: upload saves files, strips path tricks", res.get("saved") == ["up.txt", "evil.txt"] and "evil.txt" in files_now and not os.path.exists(os.path.join(home, "Downloads", "evil.txt")), f"{res} {files_now}")
+        res = await cdp.js("""(() => { const f = new FormData(); f.append('file', new Blob(['third']), 'up.txt');
+          return fetch('/api/upload?dir=Downloads/rd-test-tmp', {method: 'POST', body: f, headers: {'X-RD-Request': '1'}}).then(r => r.json()); })()""")
+        check("files: name collision gets a numbered copy", res.get("saved") == ["up (1).txt"], str(res))
+        check("files: no partial files left behind", not [n for n in os.listdir(tdir) if n.endswith(".part")])
+    finally:
+        shutil.rmtree(tdir, ignore_errors=True)
+
+
+async def audio_tests(cdp):
+    async with aiohttp.ClientSession(cookies=await session_cookies(cdp)) as s:
+        for codec in ("pcm", "opus"):
+            try:
+                async with s.ws_connect(BASE.replace("http", "ws") + f"/api/audio?codec={codec}", headers={"Origin": BASE}) as ws:
+                    hdr = await asyncio.wait_for(ws.receive(), 5)
+                    sizes = []
+                    t_end = asyncio.get_running_loop().time() + 1.5
+                    while asyncio.get_running_loop().time() < t_end:
+                        m = await asyncio.wait_for(ws.receive(), 3)
+                        if m.type == aiohttp.WSMsgType.BINARY:
+                            sizes.append(len(m.data))
+                    ok = json.loads(hdr.data).get("codec") == codec and len(sizes) >= 30
+                    if codec == "pcm":
+                        ok = ok and all(n == 3840 for n in sizes)
+                    check(f"audio: /api/audio streams {codec} (~50 frames/s)", ok, f"frames={len(sizes)} sizes={sizes[:5]}")
+            except Exception as e:
+                check(f"audio: /api/audio streams {codec}", False, repr(e))
+        try:
+            async with s.ws_connect(BASE.replace("http", "ws") + "/api/audio", headers={"Origin": "https://evil.example"}) as ws:
+                check("audio: foreign origin refused", False, "accepted")
+        except aiohttp.WSServerHandshakeError as e:
+            check("audio: foreign origin refused", e.status == 403, str(e.status))
+    # in-page player (headless Chrome launched with autoplay allowed)
+    await cdp.js("__rd.settings.set('sound', true); __rd.audio.start(); true")
+    await asyncio.sleep(2.5)
+    st = await cdp.js("({running: __rd.audio.running, codec: __rd.audio.codec, stats: __rd.audioStats || null})")
+    check("audio: player runs in the page and buffers sound", st["running"] and st["stats"] and st["stats"]["bufferedMs"] > 30, str(st))
+    check("audio: Opus is used when the browser can decode it", st["codec"] == "opus", str(st))
+    await cdp.js("__rd.audio.stop(); __rd.settings.set('sound', false); true")
+
+
+async def background_pause_tests(cdp):
+    """A page left in the background disconnects (no live capture) and reconnects on return."""
+    async def wait_for(expr, want, tries=50):
+        v = None
+        for _ in range(tries):
+            await asyncio.sleep(0.2)
+            try:
+                v = await cdp.js(expr)
+            except RuntimeError:
+                v = None
+            if v == want:
+                return True
+        return False
+    ok = await wait_for("__rd.connected()", True)
+    check("background: connected before the test", ok)
+    # a visible page is never paused, even with a zero delay
+    await cdp.js("__rd.settings.set('bgPauseMs', 0); __rd.backgroundCheck(); true")
+    await settle(0.6)
+    check("background: a visible page stays connected", await cdp.js("__rd.connected()"))
+    # hide the page
+    await cdp.js("""(() => { window.__hid = true;
+      Object.defineProperty(document, 'hidden', {configurable: true, get: () => window.__hid});
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => window.__hid ? 'hidden' : 'visible'});
+      document.dispatchEvent(new Event('visibilitychange')); return true; })()""")
+    await settle(0.2)
+    await cdp.js("__rd.backgroundCheck(); true")
+    gone = await wait_for("__rd.connected()", False)
+    paused = await cdp.js("__rd.pausedInBackground")
+    check("background: a hidden page disconnects", gone and paused, f"gone={gone} paused={paused}")
+    # it must not reconnect on its own while still hidden
+    await asyncio.sleep(1.5)
+    check("background: stays disconnected while hidden", not await cdp.js("__rd.connected()"))
+    # show it again
+    await cdp.js("window.__hid = false; document.dispatchEvent(new Event('visibilitychange')); true")
+    back = await wait_for("__rd.connected()", True)
+    check("background: reconnects when the page is shown again", back)
+    await cdp.js("delete document.hidden; delete document.visibilityState; __rd.settings.set('bgPauseMs', 60000); true")
+
+
+async def session_cookies(cdp):
+    r = await cdp.call("Network.getCookies", urls=[BASE])
+    return {c["name"]: c["value"] for c in r.get("cookies", [])}
+
+
+async def main():
+    async with aiohttp.ClientSession() as s:
+        tabs = [t for t in await (await s.get("http://127.0.0.1:9333/json")).json() if t["type"] == "page"]
+        for extra in tabs[1:]:          # one page only: a second one would race for the fake clipboard
+            await s.get("http://127.0.0.1:9333/json/close/" + extra["id"])
+        page = tabs[0]
+        async with s.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=0) as ws:
+            cdp = CDP(ws)
+            reader = asyncio.create_task(cdp.reader())
+            await cdp.call("Runtime.enable")
+            await cdp.call("Page.enable")
+            await cdp.call("Network.enable")
+            # RD_ONLY=ios_keyboard_tests,tab_tests runs just those groups (after the phone login)
+            only = [s for s in os.environ.get("RD_ONLY", "").split(",") if s]
+            try:
+                await phone_tests(cdp)
+                for group in (extra_phone_tests, bugfix_phone_tests, keyboard_bar_tests, ios_keyboard_tests,
+                              arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
+                              file_tests, audio_tests, background_pause_tests):
+                    if not only or group.__name__ in only:
+                        await group(cdp)
+            finally:
+                reader.cancel()
+    failed = [r for r in results if not r[1]]
+    print(f"\n{len(results) - len(failed)}/{len(results)} passed" + (f", {len(skipped)} skipped" if skipped else ""))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == '__main__':
+    asyncio.run(main())

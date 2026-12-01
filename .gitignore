@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+# generated when wayvnc starts (keymap/make-keymap.py)
+keymap/wayvnc.conf
+keymap/xkb/
+keymap/last-check.log
+# test output
+tests/rfb.log
+tests/clip.txt
+# noVNC is downloaded by install.sh, not part of this repository
+novnc/
