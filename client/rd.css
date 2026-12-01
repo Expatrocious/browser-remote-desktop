@@ -108,6 +108,15 @@ body { background: var(--rd-page); }
 .rd-quick-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .rd-quick-text span { font-weight: 600; font-size: 15px; }
 .rd-quick-text small { color: var(--rd-muted); font-size: 12px; }
+.rd-quick.on .rd-quick-icon { background: linear-gradient(180deg, rgba(255,255,255,.42), rgba(255,255,255,0) 58%), var(--rd-danger); }
+/* while Show all windows is up: one tap closes it (top centre, under the notch/island) */
+#rd-ov-close { position: fixed; left: 50%; top: calc(10px + env(safe-area-inset-top, 0px)); transform: translateX(-50%); z-index: 19;
+  display: inline-flex; align-items: center; gap: 10px; min-width: 0; margin: 0; padding: 7px 8px 7px 16px; border-radius: 999px;
+  color: var(--rd-text); font: 600 14px/1 var(--rd-font); background: var(--rd-bg); border: 1px solid var(--rd-line);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 6px 18px rgba(0,0,0,.35); -webkit-tap-highlight-color: transparent; }
+#rd-ov-close[hidden] { display: none; }
+#rd-ov-close b { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: rgba(255,255,255,.14); font-size: 13px; }
+#rd-ov-close:active { transform: translateX(-50%) scale(.96); }
 
 /* ---------- side panel ---------- */
 #rd-scrim { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .18s; }

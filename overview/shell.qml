@@ -45,7 +45,10 @@ ShellRoot {
     if (/^0x[0-9a-f]+$/i.test(a)) {
       // Hyprland 0.56+ (Lua config), then the older syntax: each version ignores the other's
       Hyprland.dispatch('hl.dsp.focus({window = hl.get_window("address:' + a + '")})')
+      // focus alone leaves a floating window behind the others: bring it to the front too (12/1)
+      Hyprland.dispatch('hl.dsp.window.alter_zorder({ mode = "top", window = hl.get_window("address:' + a + '") })')
       Hyprland.dispatch('focuswindow address:' + a)
+      Hyprland.dispatch('alterzorder top,address:' + a)
     }
     Qt.quit()
   }

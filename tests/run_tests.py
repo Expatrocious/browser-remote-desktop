@@ -988,18 +988,26 @@ async def view_tests(cdp):
           }); })(%s)""" % json.dumps(fracs))
     FR = [[0, 0], [0.5, 0.5], [1, 1], [0.27, 0.81], [0.9, 0.1]]
 
-    st = await cdp.js("""(() => { const v = document.getElementById('rd-view'), c = __rd.rfb._canvas, k = Math.min(3, devicePixelRatio);
-      return {size: [v.width, v.height], want: [Math.round(innerWidth * k), Math.round(innerHeight * k)], op: getComputedStyle(c).opacity}; })()""")
-    check("view: drawn into a window-sized canvas at the screen's pixel density", st["size"] == st["want"] and st["op"] == "0", str(st))
-    rows = await sample(FR)
-    check("view: zoom 1 draws each desktop pixel where the pointer maths puts it", all(r["ok"] for r in rows), str(rows))
+    # zoomed out (shrinking the desktop) the browser scales it itself: sharpest (12/1 later, his report)
+    css = """(() => { const v = document.getElementById('rd-view'), c = __rd.rfb._canvas, r = c.getBoundingClientRect(), w = __rd.viewRect();
+      return {zoom: __rd.view.zoom, drawing: __rd.usingDraw(), viewShown: getComputedStyle(v).display !== 'none', op: getComputedStyle(c).opacity,
+              off: Math.max(Math.abs(r.left - w.left), Math.abs(r.top - w.top), Math.abs(r.width - w.width), Math.abs(r.height - w.height))}; })()"""
+    for z in ("1", "1.3"):
+        await cdp.js(f"__rd.setZoom({z}, 120, 400); true")
+        await settle(0.3)
+        st = await cdp.js(css)
+        check(f"view: zoom {st['zoom']:.2f} (shrinking): the browser scales the desktop, exactly where the pointer maths puts it",
+              not st["drawing"] and not st["viewShown"] and st["op"] == "1" and st["off"] < 0.6, str(st))
+    # magnifying: drawn by us at the screen's resolution (iOS blurred the big CSS-scaled layer)
     for z in ("3.23", "6", "__rd.maxZoom()"):
         await cdp.js(f"__rd.setZoom({z}, 120, 400); true")
         await settle(0.3)
-        info = await cdp.js("({zoom: __rd.view.zoom, tf: __rd.rfb._canvas.style.transform, size: [document.getElementById('rd-view').width, document.getElementById('rd-view').height]})")
+        info = await cdp.js("""(() => { const v = document.getElementById('rd-view'), k = Math.min(3, devicePixelRatio);
+          return {zoom: __rd.view.zoom, drawing: __rd.usingDraw(), tf: __rd.rfb._canvas.style.transform, op: getComputedStyle(__rd.rfb._canvas).opacity,
+                  size: [v.width, v.height], want: [Math.round(innerWidth * k), Math.round(innerHeight * k)]}; })()""")
         rows = await sample(FR)
-        check(f"view: zoom {info['zoom']:.2f} is sharp and exact (screen-sized canvas, nothing CSS-scaled)",
-              all(r["ok"] for r in rows) and info["tf"] in ("", "none") and info["size"] == st["size"], f"{info} {rows}")
+        check(f"view: zoom {info['zoom']:.2f} (magnifying) is drawn sharp and exact in a screen-sized canvas",
+              info["drawing"] and all(r["ok"] for r in rows) and info["tf"] in ("", "none") and info["op"] == "0" and info["size"] == info["want"], f"{info} {rows}")
 
     # pinch: the desktop point under the fingers stays under them, wherever the pointer is
     await cdp.js("__rd.setZoom(1); __rd.cursor.x = 1900; __rd.cursor.y = 1060; __rd.renderCursor(); true")   # pointer on the dock
@@ -1065,12 +1073,22 @@ async def view_tests(cdp):
     await settle(0.4)
     st = await cdp.js("({zoom: __rd.view.zoom, panel: document.getElementById('rd-panel').classList.contains('on')})")
     check("overview: the menu button opens it (menu closes, whole desktop shown)", bool(qml) and st["zoom"] == 1 and not st["panel"], f"{qml!r} {st}")
-    st = await cdp.js("""fetch('/api/overview', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-RD-Request': '1'}, body: '{"action": "close"}'}).then(r => r.json())""")
-    await asyncio.sleep(1.0)
+    lbl = "({pill: !document.getElementById('rd-ov-close').hidden, label: document.querySelector('#rd-show-windows .rd-quick-text span').textContent})"
+    st = await cdp.js(lbl)
+    check("overview: while it is up, a close pill shows and the menu button offers to close it", st["pill"] and st["label"].startswith("Close"), str(st))
+    await cdp.js("document.getElementById('rd-show-windows').click(); true")          # tapped again (12/1 later, his ask)
+    await asyncio.sleep(1.2)
     v2 = await cdp.js("__rd.getView()")
-    check("overview: closed without picking a window, the view goes back to where it was",
-          st.get("open") is False and not os.path.exists(flag) and abs(v2["zoom"] - v1["zoom"]) < 1e-6
-          and abs(v2["panX"] - v1["panX"]) < 0.5 and abs(v2["panY"] - v1["panY"]) < 0.5, f"{st} before={v1} after={v2}")
+    st = await cdp.js(lbl)
+    check("overview: tapping the button again closes it; the view goes back to where it was",
+          not os.path.exists(flag) and abs(v2["zoom"] - v1["zoom"]) < 1e-6 and abs(v2["panX"] - v1["panX"]) < 0.5
+          and abs(v2["panY"] - v1["panY"]) < 0.5 and not st["pill"] and st["label"] == "Show all windows", f"before={v1} after={v2} {st}")
+    await cdp.jswipe([(110, 620), (160, 600), (210, 600), (260, 620)], 0, -150, steps=10)
+    opened = await wait_open()
+    await settle(0.4)
+    await cdp.js("document.getElementById('rd-ov-close').click(); true")
+    await asyncio.sleep(1.2)
+    check("overview: the close pill closes it", bool(opened) and not os.path.exists(flag) and await cdp.js("document.getElementById('rd-ov-close').hidden"), repr(opened))
     os.unlink(active)
     w = await cdp.js("fetch('/api/window').then(r => r.json())")
     check("overview: no focused window = empty answer", w == {}, str(w))

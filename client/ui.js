@@ -161,6 +161,13 @@ export function init(rd) {
       icon, el('span', { class: 'rd-quick-text' }, el('span', { text: 'Show all windows' }), el('small', { text: 'or swipe up with four fingers' })));
     body.append(quick);
     rd.on('overview-available', ({ ok }) => { quick.hidden = !ok; });
+    // while it is up, the same button closes it (12/1 later, user request)
+    rd.on('overview', ({ open }) => {
+      const [title, hint] = quick.querySelector('.rd-quick-text').children;
+      title.textContent = open ? 'Close all windows view' : 'Show all windows';
+      hint.textContent = open ? 'or tap ✕ at the top, or swipe up with four fingers' : 'or swipe up with four fingers';
+      quick.classList.toggle('on', open);
+    });
   }
 
   // ===== Session options =====

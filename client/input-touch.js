@@ -57,6 +57,7 @@ export function init(rd) {
   const view = rd.view;
   const vctx = viewCanvas.getContext ? viewCanvas.getContext('2d') : null;
   const drawn = !!vctx;   // no 2D context: fall back to scaling noVNC's canvas with CSS
+  let usingDraw = false;               // drawing ourselves right now (only while magnifying)
 
   function canvas() { return rd.rfb && rd.rfb._canvas; }
 
@@ -65,7 +66,7 @@ export function init(rd) {
     const prev = c.style.transform;
     c.style.transform = 'none';
     const r = c.getBoundingClientRect();
-    c.style.transform = drawn ? 'none' : prev;
+    c.style.transform = prev;
     if (r.width) base = { left: r.left, top: r.top, width: r.width, height: r.height };
   }
 
@@ -97,7 +98,7 @@ export function init(rd) {
   let frame = 0, settleTimer = 0, moving = false;
   rd.drawCount = 0;                       // for tests
   function redraw(viewChanged) {
-    if (!drawn) return;
+    if (!drawn || !usingDraw) return;
     if (viewChanged) {                    // fast filtering while it moves, a sharp pass once it stops
       moving = true;
       clearTimeout(settleTimer);
@@ -146,21 +147,34 @@ export function init(rd) {
     clampPan();
   }
 
+  // 12/1 later (his report: "the quality isn't as good as before when zoomed out"): drawImage
+  // downscaling the 4K desktop looks softer than the browser's own scaling, so the browser scales
+  // while zoomed out, and we draw only while magnifying (device px per desktop px >= 1), which is
+  // where iOS Safari blurred the CSS-scaled layer.
+  function wantDraw() {
+    if (!drawn || !base) return false;
+    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    return base.width * view.zoom * dpr / rd.fb().w >= 0.999;
+  }
+  rd.usingDraw = () => usingDraw;
   function applyTransform() {
     const c = canvas(); if (!c) return;
-    if (drawn) {
+    usingDraw = wantDraw();
+    viewCanvas.style.display = usingDraw ? '' : 'none';
+    if (usingDraw) {
       if (c.style.transform) c.style.transform = '';
       c.style.opacity = '0';
       redraw(true);
     } else {
+      c.style.opacity = '';
       c.style.transformOrigin = '0 0';
       c.style.transform = view.zoom === 1 ? 'none' : `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
-      const scr = rd.rfb && rd.rfb._screen;
-      if (scr) {
-        // a scaled canvas would otherwise give noVNC's screen box scrollbars and shift it
-        scr.style.overflow = view.zoom === 1 ? '' : 'hidden';
-        if (view.zoom !== 1) { scr.scrollLeft = 0; scr.scrollTop = 0; }
-      }
+    }
+    const scr = rd.rfb && rd.rfb._screen;
+    if (scr) {
+      // a scaled canvas would otherwise give noVNC's screen box scrollbars and shift it
+      scr.style.overflow = view.zoom === 1 || usingDraw ? '' : 'hidden';
+      if (view.zoom !== 1) { scr.scrollLeft = 0; scr.scrollTop = 0; }
     }
     renderCursor();
   }
@@ -553,7 +567,6 @@ export function init(rd) {
   rd.on('connect', () => {
     const c = canvas();
     if (ro && c && c !== roTarget) { if (roTarget) ro.unobserve(roTarget); ro.observe(c); roTarget = c; }
-    if (drawn && c) { c.style.transform = ''; c.style.opacity = '0'; }
     watchDisplay();
     measureBase(); applyTransform(); syncCursor(); refresh();
     applySmoothing();
@@ -563,9 +576,9 @@ export function init(rd) {
 
   // smooth vs sharp scaling (CRD "Smooth scaling")
   function applySmoothing() {
-    if (drawn) { redraw(false); return; }
-    const c = canvas(); if (!c) return;
-    c.style.imageRendering = rd.settings.get('smooth', true) ? 'auto' : 'pixelated';
+    const c = canvas();
+    if (c) c.style.imageRendering = rd.settings.get('smooth', true) ? 'auto' : 'pixelated';
+    redraw(false);
   }
   rd.settings.on('smooth', applySmoothing);
 
