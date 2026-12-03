@@ -165,7 +165,7 @@ export function init(rd) {
     rd.on('overview', ({ open }) => {
       const [title, hint] = quick.querySelector('.rd-quick-text').children;
       title.textContent = open ? 'Close all windows view' : 'Show all windows';
-      hint.textContent = open ? 'or tap ✕ at the top, or swipe up with four fingers' : 'or swipe up with four fingers';
+      hint.textContent = 'or swipe up with four fingers';
       quick.classList.toggle('on', open);
     });
   }

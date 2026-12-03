@@ -1,15 +1,12 @@
 // Show all windows, Mac Mission Control style (12/1, user request).
 //
-// Opens the desktop's own overview (live thumbnails of every window; tap one to bring it to
-// the front) through the bridge (/api/overview). While it is up, the phone shows the whole
-// desktop so every window is in reach, and a tap goes straight to the window under the finger,
-// also in trackpad mode. When a window is picked, the phone frames that window, ready to use;
-// closed without picking one, the view goes back to where it was.
+// Opens the desktop's own overview (live thumbnails of every window) through the bridge
+// (/api/overview). While it is up, the phone shows the whole desktop. The pointer works the
+// same as everywhere else: drag to move it, tap to click where it already is. When a window
+// is picked, the phone frames that window; closed without picking one, the view goes back.
 //
-// Open it from the top of the session menu, or swipe up with four fingers (the gesture iPad uses
-// for its app switcher). Hidden gestures need a visible way in, so the menu has it too.
-// 12/1 later (user request): it toggles. The menu button, the four-finger swipe and a small ✕ pill
-// shown at the top while it is up all close it again.
+// Open it from the top of the session menu, or swipe up with four fingers. The same button
+// and the same swipe close it. No extra button on the picture: that covered the workspace strip.
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export function init(rd) {
@@ -30,15 +27,15 @@ export function init(rd) {
   const status = () => getJSON('/api/overview');
   const activeWindow = () => getJSON('/api/window');
 
-  // the one-tap way out while it is up (top centre, clear of the menu tab and the zoom bar)
+  // Kept in the page so an old test can find the id, but never shown. It sat on top of the
+  // workspace strip (12/2, his screenshot). Close from the menu or the four-finger swipe.
   const pill = document.createElement('button');
   pill.type = 'button'; pill.id = 'rd-ov-close'; pill.hidden = true;
   pill.setAttribute('aria-label', 'Close Show all windows');
   pill.innerHTML = '<span>Show all windows</span><b aria-hidden="true">✕</b>';
-  pill.addEventListener('click', () => rd.showAllWindows());
   document.body.append(pill);
   function setOpen(open) {
-    pill.hidden = !open;
+    pill.hidden = true;
     rd.emit('overview', { open });
   }
 
@@ -66,7 +63,6 @@ export function init(rd) {
       if (rd.view.zoom > 1.01) rd.setZoom(1);           // the whole desktop: every window in reach
       const res = await post('open');
       if (!res || !res.open) { rd.toast('Couldn’t open Show all windows'); if (prev) rd.restoreView(prev); return; }
-      rd.directTap = true;
       setOpen(true);
       // the bridge answers once it is up; wait until it closes: a window was picked, the backdrop
       // tapped, or closed from here (2 minutes at most)
@@ -82,7 +78,6 @@ export function init(rd) {
       if (after && after.address && (!before || after.address !== before.address)) rd.frameRect(after);
       else if (prev) rd.restoreView(prev);
     } finally {
-      rd.directTap = false;
       busy = false; closing = false;
       setOpen(false);
     }
