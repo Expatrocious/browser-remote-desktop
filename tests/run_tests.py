@@ -1049,15 +1049,16 @@ async def view_tests(cdp):
     check("overview: 4-finger swipe up opens it, on the desktop session's display", qml.endswith("overview/shell.qml"), repr(qml))
     await settle(0.5)
     st = await cdp.js("({zoom: __rd.view.zoom, direct: !!__rd.directTap})")
-    check("overview: whole desktop shown while it is up", st["zoom"] == 1 and st["direct"], str(st))
+    check("overview: whole desktop shown while it is up", st["zoom"] == 1 and not st["direct"], str(st))
     m = len(log_lines())
+    const_cur = await cdp.js("[__rd.cursor.x, __rd.cursor.y]")
     await cdp.tap([(300, 450)])
     await settle()
-    want = await cdp.js("(() => { const p = __rd.clientToFb(300, 450); return [Math.round(p.x), Math.round(p.y)]; })()")
     ev = since(m, "ptr")
     down = [e for e in ev if e["mask"] == 1]
-    check("overview: a tap clicks under the finger, not at the pointer (trackpad mode)",
-          down and abs(down[0]["x"] - want[0]) <= 1 and abs(down[0]["y"] - want[1]) <= 1 and ev[-1]["mask"] == 0, f"want={want} ptr={ev}")
+    check("overview: a tap clicks at the pointer, not under the finger",
+          down and abs(down[0]["x"] - const_cur[0]) <= 1 and abs(down[0]["y"] - const_cur[1]) <= 1 and ev[-1]["mask"] == 0,
+          f"cursor={const_cur} ptr={ev}")
     with open(active, "w") as f:       # the desktop focuses the picked window and the overview closes
         json.dump({"address": "0x222", "at": [840, 460], "size": [480, 270], "monitor": 0}, f)
     os.unlink(flag)
@@ -1075,7 +1076,7 @@ async def view_tests(cdp):
     check("overview: the menu button opens it (menu closes, whole desktop shown)", bool(qml) and st["zoom"] == 1 and not st["panel"], f"{qml!r} {st}")
     lbl = "({pill: !document.getElementById('rd-ov-close').hidden, label: document.querySelector('#rd-show-windows .rd-quick-text span').textContent})"
     st = await cdp.js(lbl)
-    check("overview: while it is up, a close pill shows and the menu button offers to close it", st["pill"] and st["label"].startswith("Close"), str(st))
+    check("overview: while it is up, no close pill covers the picture, and the menu button offers to close it", not st["pill"] and st["label"].startswith("Close"), str(st))
     await cdp.js("document.getElementById('rd-show-windows').click(); true")          # tapped again (12/1 later, his ask)
     await asyncio.sleep(1.2)
     v2 = await cdp.js("__rd.getView()")
@@ -1083,12 +1084,6 @@ async def view_tests(cdp):
     check("overview: tapping the button again closes it; the view goes back to where it was",
           not os.path.exists(flag) and abs(v2["zoom"] - v1["zoom"]) < 1e-6 and abs(v2["panX"] - v1["panX"]) < 0.5
           and abs(v2["panY"] - v1["panY"]) < 0.5 and not st["pill"] and st["label"] == "Show all windows", f"before={v1} after={v2} {st}")
-    await cdp.jswipe([(110, 620), (160, 600), (210, 600), (260, 620)], 0, -150, steps=10)
-    opened = await wait_open()
-    await settle(0.4)
-    await cdp.js("document.getElementById('rd-ov-close').click(); true")
-    await asyncio.sleep(1.2)
-    check("overview: the close pill closes it", bool(opened) and not os.path.exists(flag) and await cdp.js("document.getElementById('rd-ov-close').hidden"), repr(opened))
     os.unlink(active)
     w = await cdp.js("fetch('/api/window').then(r => r.json())")
     check("overview: no focused window = empty answer", w == {}, str(w))
@@ -1299,6 +1294,111 @@ async def audio_heal_tests(cdp):
           "\n".join(l for l in log.splitlines() if l.startswith("audio:"))[-600:])
 
 
+def load_bridge():
+    """The bridge's own code as a module (for the cursor detector's functions)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("webvnc_under_test", str(Path(__file__).resolve().parent.parent / "webvnc.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def paint_cursor(cand, bare, w, cx, cy):
+    """bare (RGB bytes, w wide) with the candidate's drawn cursor laid on it, hotspot at (cx, cy)."""
+    nw, nh, xh, yh, px = cand["drawn"]
+    out, ox, oy = bytearray(bare), round(cx - xh), round(cy - yh)
+    h = len(bare) // (3 * w)
+    for y in range(nh):
+        for x in range(nw):
+            a, r, g, b = px[y * nw + x]
+            xx, yy = ox + x, oy + y
+            if a <= 0 or not (0 <= xx < w and 0 <= yy < h):
+                continue
+            j, ia = 3 * (yy * w + xx), 1 - a / 255
+            out[j:j + 3] = bytes(min(255, round(c + bare[j + i] * ia)) for i, c in enumerate((r, g, b)))
+    return bytes(out)
+
+
+def background(kind, w, h):
+    if kind == "dark":
+        return bytes((22, 25, 30)) * (w * h)
+    if kind == "light":
+        return bytes((246, 246, 246)) * (w * h)
+    return bytes(((x * 7 + y * 3) % 256 if c == 0 else (x * 2 + y * 9) % 256 if c == 1 else (x * y) % 256)
+                 for y in range(h) for x in range(w) for c in range(3))      # busy
+
+
+async def cursor_tests(cdp):
+    """12/2: the phone's pointer and a mouse's pointer take the desktop's cursor shape (his ask: the
+    resize arrows over a window's edge). The bridge works the shape out from two screenshots."""
+    wv = load_bridge()
+    # 1. the detector tells the theme's cursors apart, on dark, light and busy backgrounds
+    cands = wv.load_cursor_theme("default", 24, 1.6)
+    W = 83
+    right = total = 0
+    wrong = []
+    for kind in ("dark", "light", "busy"):
+        bare = background(kind, W, W)
+        for c in cands:
+            total += 1
+            found = wv.match_cursor(cands, (W, W, bare), (W, W, paint_cursor(c, bare, W, 41.6, 41.6)), 41.6, 41.6)
+            same = found is not None and (found is c or found["drawn"][4] == c["drawn"][4])
+            right += same
+            if not same:
+                wrong.append(f"{kind}:{c['msg']['id']}->{found['msg']['id'] if found else None}")
+    check("cursor: the detector tells the theme's cursors apart (dark, light, busy)", len(cands) >= 20 and right >= total - 3,
+          f"{right}/{total} right, {len(cands)} cursors; wrong: {wrong[:6]}")
+    nothing = wv.match_cursor(cands, (W, W, background("dark", W, W)), (W, W, background("dark", W, W)), 41.6, 41.6)
+    check("cursor: no cursor showing gives no shape", nothing is None, str(nothing))
+
+    # 2. end to end: fake screenshots around the fake pointer (800,500 on a 1.5x monitor at 200,100)
+    fake = Path(os.environ["RD_FAKE_DIR"])
+    cands15 = wv.load_cursor_theme("default", 24, 1.5)
+    by_name = {n: c for c in cands15 for n in c["names"]}
+    want, then = by_name.get("se-resize") or by_name["bottom_right_corner"], by_name["text"]
+    W15, cx = 78, (800 - 774) * 1.5
+    bare = background("dark", W15, W15)
+    def stage(cand):
+        (fake / "cursor-bare.ppm").write_bytes(b"P6\n78 78\n255\n" + bare)
+        (fake / "cursor-painted.ppm").write_bytes(b"P6\n78 78\n255\n" + paint_cursor(cand, bare, W15, cx, cx))
+    stage(want)
+    async with aiohttp.ClientSession(cookies=await session_cookies(cdp)) as s:
+        try:
+            async with s.ws_connect(BASE.replace("http", "ws") + "/api/cursor", headers={"Origin": BASE}) as ws:
+                msg = json.loads((await asyncio.wait_for(ws.receive(), 6)).data)
+                check("cursor: /api/cursor sends the shape under the pointer", msg.get("id") == want["msg"]["id"]
+                      and str(msg.get("png", "")).startswith("data:image/png;base64,") and msg.get("nominal") == 72,
+                      f"got {msg.get('id')} nominal={msg.get('nominal')}, want {want['msg']['id']}")
+        except Exception as e:
+            check("cursor: /api/cursor sends the shape under the pointer", False, repr(e))
+        try:
+            async with s.ws_connect(BASE.replace("http", "ws") + "/api/cursor", headers={"Origin": "https://evil.example"}):
+                check("cursor: foreign origin refused", False, "accepted")
+        except aiohttp.WSServerHandshakeError as e:
+            check("cursor: foreign origin refused", e.status == 403, str(e.status))
+    grim_log = (fake / "grim.log").read_text() if (fake / "grim.log").exists() else ""
+    check("cursor: screenshots are a small box around the pointer, with and without the cursor",
+          "-g 774,474 52x52 -" in grim_log and "-g 774,474 52x52 -c -" in grim_log, grim_log[-200:])
+
+    # 3. the page: the drawn pointer and a mouse's pointer take the shape, and follow a change
+    async def until(expr, tries=40):
+        for _ in range(tries):
+            if await cdp.js(expr):
+                return True
+            await asyncio.sleep(0.2)
+        return False
+    ok = await until(f"!!(__rd.cursorShape() && __rd.cursorShape().id === {json.dumps(want['msg']['id'])})")
+    st = await cdp.js("""(() => { const i = document.querySelector('#rd-cursor img'); return {
+        img: !!i && i.src.startsWith('data:image/png'), w: i && i.width, shaped: document.getElementById('rd-cursor').classList.contains('shaped'),
+        hot: __rd.cursorHot, rule: [...document.styleSheets].some(ss => { try { return [...ss.cssRules].some(r => r.cssText.includes('#rd-layer.mouse') && r.cssText.includes('url(')); } catch (e) { return false; } }) }; })()""")
+    check("cursor: the phone's pointer shows the desktop's shape (resize arrow)", ok and st["img"] and st["shaped"] and st["w"] == 24
+          and abs(st["hot"]["x"] - want["msg"]["hx"] * 24 / 72) < 0.01, str(st))
+    check("cursor: a mouse's pointer gets the same shape", await until("[...document.styleSheets].some(ss => { try { return [...ss.cssRules].some(r => r.cssText.includes('#rd-layer.mouse') && r.cssText.includes('url(')); } catch (e) { return false; } })", 15))
+    stage(then)
+    ok = await until(f"!!(__rd.cursorShape() && __rd.cursorShape().id === {json.dumps(then['msg']['id'])})", 40)
+    check("cursor: a new shape follows when the cursor changes (text bar)", ok, str(await cdp.js("__rd.cursorShape() && __rd.cursorShape().id")))
+
+
 async def background_pause_tests(cdp):
     """A page left in the background disconnects (no live capture) and reconnects on return."""
     async def wait_for(expr, want, tries=50):
@@ -1367,7 +1467,7 @@ async def main():
                 await phone_tests(cdp)
                 for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
-                              file_tests, audio_tests, background_pause_tests):
+                              file_tests, audio_tests, cursor_tests, background_pause_tests):
                     if not only or group.__name__ in only:
                         await group(cdp)
             finally:

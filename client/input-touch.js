@@ -262,13 +262,14 @@ export function init(rd) {
   };
   rd.touchActive = () => touches.size > 0;
 
-  // ---------- local cursor (trackpad mode; wayvnc sends no cursor shapes) ----------
+  // ---------- local cursor (trackpad mode; its shape comes from cursor.js) ----------
   function renderCursor() {
     const show = mode === 'trackpad' && !rd.mouseActive && rd.connected() && !!base;
     cursorEl.classList.toggle('on', show);
     if (!show) return;
     const p = rd.fbToClient(rd.cursor.x, rd.cursor.y);
-    cursorEl.style.transform = `translate(${p.x - 2}px, ${p.y - 1.5}px)`;
+    const hot = rd.cursorHot || { x: 2, y: 1.5 };
+    cursorEl.style.transform = `translate(${p.x - hot.x}px, ${p.y - hot.y}px)`;
   }
   rd.renderCursor = renderCursor;
 
@@ -513,7 +514,8 @@ export function init(rd) {
     } else if (longFired) {
       hideRing();
     } else if (tap && maxFingers === 1) {
-      // while "show all windows" is up, a tap picks the window under the finger (trackpad mode too)
+      // a tap clicks where the pointer already is. (An older overview mode jumped the pointer
+      // to the finger first; that is off, 12/2, his ask.)
       if (rd.directTap && mode === 'trackpad' && tapPt) {
         const p = rd.clientToFb(tapPt.x, tapPt.y);
         moveTo(p.x, p.y);

@@ -8,6 +8,7 @@
 //   zoom.js          zoom bar, overview map, Mac trackpad pinch, edge panning, zoom keys
 //   windows.js       show all windows (the desktop's Mission Control style overview)
 //   audio.js         desktop sound (Opus/PCM over /api/audio, AudioWorklet player)
+//   cursor.js        the desktop's cursor shape for the drawn pointer and a mouse (/api/cursor)
 //   files.js         upload to / download from the PC
 import UI from '../app/ui.js';
 import RFB from '../core/rfb.js';
@@ -21,6 +22,7 @@ import * as zoom from './zoom.js';
 import * as windows from './windows.js';
 import * as audio from './audio.js';
 import * as files from './files.js';
+import * as cursor from './cursor.js';
 
 const SETTINGS_KEY = 'rd.settings.v1';
 
@@ -218,4 +220,5 @@ zoom.init(rd);
 windows.init(rd);
 audio.init(rd);
 files.init(rd);
+cursor.init(rd);
 watchRfb();

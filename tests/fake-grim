@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stand-in for grim in the tests: the region "without the cursor" and "with the cursor painted" come
+# from files the tests write ($RD_FAKE_DIR/cursor-bare.ppm, cursor-painted.ppm). Logs its arguments.
+echo "$*" >> "$RD_FAKE_DIR/grim.log"
+for a in "$@"; do [[ $a == -c ]] && { cat "$RD_FAKE_DIR/cursor-painted.ppm" 2>/dev/null || exit 1; exit 0; }; done
+cat "$RD_FAKE_DIR/cursor-bare.ppm" 2>/dev/null || exit 1

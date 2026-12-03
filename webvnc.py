@@ -8,7 +8,7 @@
 - 5 wrong passwords lock logins for 15 minutes. Sessions last 12 hours.
 - /websockify pipes the browser's WebSocket to wayvnc's private unix socket.
 """
-import asyncio, base64, hashlib, hmac, html, json, os, re, secrets, shutil, time
+import asyncio, base64, hashlib, hmac, html, json, math, os, re, secrets, shutil, struct, time, zlib
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
@@ -237,7 +237,8 @@ async def client_file(request):
     target = (CLIENT / rel).resolve()
     if CLIENT.resolve() not in target.parents or not target.is_file() or target.suffix not in CLIENT_TYPES:
         raise web.HTTPNotFound()
-    return web.Response(body=target.read_bytes(), content_type=CLIENT_TYPES[target.suffix])
+    return web.Response(body=target.read_bytes(), content_type=CLIENT_TYPES[target.suffix],
+                        headers={"Cache-Control": "no-store"})
 
 
 async def novnc_package(request):
@@ -390,6 +391,322 @@ async def audio_ws(request):
                 await asyncio.wait_for(p.wait(), 2)
             except asyncio.TimeoutError:
                 pass
+    return ws
+
+
+# ---------------------------------------------------------------------------
+# Cursor shapes (12/2, his ask: the resize arrows over a window's edge, the text bar and the rest, as
+# on the PC). The phone draws the pointer itself (trackpad mode) and a mouse's pointer is the
+# browser's, so both need the desktop's cursor shape. wayvnc can't send it: Hyprland 0.56 shares a
+# blank image for every cursor picked by name (its own resize arrows and most apps' cursors). So the
+# bridge works it out: two tiny screenshots around the pointer, with and without the cursor painted,
+# and the theme cursor that, laid on the bare one, reproduces the painted one best. Only while a page
+# listens on /api/cursor; a shape goes out when it changes.
+GRIM = os.environ.get("RD_GRIM", "grim")
+CURSOR_CLIENTS = {}          # websocket -> ids of the shapes whose image it already has
+CURSOR_DIRS = (Path.home() / ".local/share/icons", Path.home() / ".icons", Path("/usr/share/icons"))
+_cursor = {"task": None, "shape": None, "themes": {}, "monitors": (0.0, None)}
+
+
+def xcursor_images(data):
+    """{nominal size: (w, h, xhot, yhot, pixels)} of an Xcursor file: the first frame of each size,
+    pixels as premultiplied ARGB integers."""
+    if data[:4] != b"Xcur" or len(data) < 16:
+        return {}
+    out = {}
+    for i in range(min(struct.unpack_from("<I", data, 12)[0], 512)):
+        if 16 + 12 * i + 12 > len(data):
+            break
+        kind, size, pos = struct.unpack_from("<III", data, 16 + 12 * i)
+        if kind != 0xFFFD0002 or size in out or pos + 36 > len(data):
+            continue
+        w, h, xh, yh = struct.unpack_from("<IIII", data, pos + 16)
+        if not (0 < w <= 256 and 0 < h <= 256) or pos + 36 + 4 * w * h > len(data):
+            continue
+        out[size] = (w, h, xh, yh, struct.unpack_from(f"<{w * h}I", data, pos + 36))
+    return out
+
+
+def cursor_theme_dir(name, depth=0):
+    """The cursors folder of an Xcursor theme, following index.theme's Inherits as libXcursor does."""
+    for base in CURSOR_DIRS:
+        if (base / name / "cursors").is_dir():
+            return base / name / "cursors"
+    if depth < 4:
+        for base in CURSOR_DIRS:
+            try:
+                m = re.search(r"^\s*Inherits\s*=\s*(.+)$", (base / name / "index.theme").read_text(errors="replace"), re.M)
+            except OSError:
+                continue
+            for parent in (m.group(1).split(",") if m else []):
+                found = parent.strip() and cursor_theme_dir(parent.strip(), depth + 1)
+                if found:
+                    return found
+    return None
+
+
+def scale_cursor(img, f):
+    """A cursor image resampled by f the way a GPU's filtering draws it (area average of the
+    premultiplied channels): (w, h, xhot, yhot, [(a, r, g, b)])."""
+    w, h, xh, yh, px = img
+    nw, nh = max(1, round(w * f)), max(1, round(h * f))
+    out = []
+    for y in range(nh):
+        y0, y1 = y / f, (y + 1) / f
+        for x in range(nw):
+            x0, x1 = x / f, (x + 1) / f
+            a = r = g = b = area = 0.0
+            for sy in range(int(y0), min(h, math.ceil(y1))):
+                wy = min(y1, sy + 1) - max(y0, sy)
+                for sx in range(int(x0), min(w, math.ceil(x1))):
+                    k = wy * (min(x1, sx + 1) - max(x0, sx))
+                    if k <= 0:
+                        continue
+                    v = px[sy * w + sx]
+                    area += k
+                    a += (v >> 24 & 255) * k; r += (v >> 16 & 255) * k; g += (v >> 8 & 255) * k; b += (v & 255) * k
+            out.append((a / area, r / area, g / area, b / area) if area else (0.0, 0.0, 0.0, 0.0))
+    return nw, nh, xh * f, yh * f, out
+
+
+def png_rgba(w, h, rgba):
+    """A minimal PNG of straight RGBA bytes."""
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    raw = b"".join(b"\0" + rgba[y * w * 4:(y + 1) * w * 4] for y in range(h))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+def cursor_png(img):
+    """A cursor image as a PNG data URL (the pixels un-premultiplied)."""
+    w, h, _, _, px = img
+    out = bytearray()
+    for v in px:
+        a = v >> 24 & 255
+        out += bytes((min(255, (v >> 16 & 255) * 255 // a), min(255, (v >> 8 & 255) * 255 // a),
+                      min(255, (v & 255) * 255 // a), a)) if a else b"\0\0\0\0"
+    return "data:image/png;base64," + base64.b64encode(png_rgba(w, h, bytes(out))).decode()
+
+
+def load_cursor_theme(theme, size, scale):
+    """Each distinct cursor of the theme: drawn as Hyprland draws it at this scale (to compare with
+    the screen), and a sharp PNG for the page (three times the nominal size)."""
+    folder = cursor_theme_dir(theme or "default") or cursor_theme_dir("Adwaita")
+    if not folder:
+        return []
+    files, target = {}, size * scale
+    for p in sorted(folder.iterdir()):
+        try:
+            files.setdefault(p.resolve(), []).append(p.name)
+        except OSError:
+            pass
+    cands = []
+    for real, names in files.items():
+        try:
+            imgs = xcursor_images(real.read_bytes())
+        except OSError:
+            continue
+        if not imgs:
+            continue
+        # Hyprland loads the smallest size that covers the scaled one and draws it scaled down
+        # (12/2: the 48 px arrow drawn at 38.4 px matched the screen, the nearer 36 px one did not)
+        pick = min((s for s in imgs if s >= target), default=max(imgs))
+        drawn = scale_cursor(imgs[pick], target / imgs[pick][0])
+        nw, _, _, _, px = drawn
+        opaque = [i for i, p in enumerate(px) if p[0] >= 8]
+        if not opaque:
+            continue
+        box = (min(i % nw for i in opaque), min(i // nw for i in opaque), max(i % nw for i in opaque), max(i // nw for i in opaque))
+        nominal = min((s for s in imgs if s >= 3 * size), default=max(imgs))
+        show = imgs[nominal]
+        cands.append({"names": names, "drawn": drawn, "box": box,
+                      "msg": {"id": real.name, "png": cursor_png(show), "w": show[0], "h": show[1],
+                              "hx": show[2], "hy": show[3], "nominal": nominal}})
+    return cands
+
+
+def match_cursor(cands, bare, painted, cx, cy, threshold=14):
+    """The theme cursor that best reproduces the painted crop when laid on the bare one with its
+    hotspot at (cx, cy) (crop pixels). None when nothing differs (no cursor showing) or nothing fits."""
+    w, h, B = bare
+    P = painted[2]
+    diff = {}
+    for i in range(w * h):
+        j = 3 * i
+        v = abs(B[j] - P[j]) + abs(B[j + 1] - P[j + 1]) + abs(B[j + 2] - P[j + 2])
+        if v > threshold:
+            diff[i] = v
+    if not diff:
+        return None
+    seen = (min(i % w for i in diff) - cx, min(i // w for i in diff) - cy,
+            max(i % w for i in diff) - cx, max(i // w for i in diff) - cy)
+    total = sum(diff.values())
+
+    def error(c, dx, dy):
+        nw, nh, xh, yh, px = c["drawn"]
+        ox, oy = round(cx - xh) + dx, round(cy - yh) + dy
+        err = total
+        for y in range(max(0, -oy), min(nh, h - oy)):
+            row, base = y * nw, (oy + y) * w + ox
+            for x in range(max(0, -ox), min(nw, w - ox)):
+                a, r, g, b = px[row + x]
+                if a < 2:
+                    continue
+                k = base + x
+                j, ia = 3 * k, 1 - a / 255
+                err += (abs(r + B[j] * ia - P[j]) + abs(g + B[j + 1] * ia - P[j + 1])
+                        + abs(b + B[j + 2] * ia - P[j + 2]) - diff.get(k, 0))
+        return err
+
+    scored = []
+    for c in cands:
+        _, _, xh, yh, _ = c["drawn"]
+        x0, y0, x1, y1 = c["box"]
+        # what shows of the cursor has to fit inside this one's opaque box (slack for filtering)
+        if seen[0] < x0 - xh - 3 or seen[1] < y0 - yh - 3 or seen[2] > x1 - xh + 3 or seen[3] > y1 - yh + 3:
+            continue
+        scored.append((error(c, 0, 0), c))
+    if not scored:
+        return None
+    scored.sort(key=lambda s: s[0])
+    # Hyprland may round the cursor's place a pixel the other way: the closest few get nudged
+    err, best = min(((min(error(c, dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)), c) for _, c in scored[:3]),
+                    key=lambda s: s[0])
+    return best if err < 0.85 * total else None
+
+
+async def hypr_cursorpos():
+    """The pointer's place in the layout, from Hyprland's own socket when it can be reached (cheap
+    enough to ask several times a second), else from hyprctl."""
+    env = await session_env()
+    sig = env.get("HYPRLAND_INSTANCE_SIGNATURE")
+    sock = Path(env.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}", "hypr", sig or "-", ".socket.sock")
+    if sig and sock.is_socket():
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(str(sock)), 1)
+            try:
+                writer.write(b"j/cursorpos")
+                await writer.drain()
+                d = json.loads(await asyncio.wait_for(reader.read(), 1))
+            finally:
+                writer.close()
+            return d["x"], d["y"]
+        except (OSError, ValueError, KeyError, TypeError, asyncio.TimeoutError):
+            pass
+    d = await hypr("cursorpos")
+    return d["x"], d["y"]
+
+
+async def grab_region(geom, cursor, env):
+    """A screenshot of a region of the layout (logical "x,y wxh"), with or without the cursor
+    painted: (width, height, RGB bytes)."""
+    code, out = await run(GRIM, "-t", "ppm", "-g", geom, *(["-c"] if cursor else []), "-", env=env, timeout=2)
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", out)
+    if code != 0 or not m:
+        raise ValueError("no screenshot")
+    w, h = int(m.group(1)), int(m.group(2))
+    data = out[m.end():m.end() + 3 * w * h]
+    if len(data) != 3 * w * h:
+        raise ValueError("short screenshot")
+    return w, h, data
+
+
+async def cursor_shape_at(pos):
+    """The shape of the cursor at pos (layout coordinates), as the message for the page, or None."""
+    env = await session_env()
+    at, mons = _cursor["monitors"]
+    if mons is None or time.monotonic() - at > 10:
+        mons = await hypr("monitors")
+        _cursor["monitors"] = (time.monotonic(), mons)
+    x, y = pos
+    box = lambda m: (m["x"], m["y"], m["x"] + m["width"] / float(m["scale"]), m["y"] + m["height"] / float(m["scale"]))
+    mon = next((m for m in mons if box(m)[0] <= x < box(m)[2] and box(m)[1] <= y < box(m)[3]), mons[0])
+    scale = float(mon["scale"])
+    size = int(env.get("XCURSOR_SIZE") or 24)
+    key = (env.get("XCURSOR_THEME") or "default", size, scale)
+    cands = _cursor["themes"].get(key)
+    if cands is None:
+        cands = await asyncio.to_thread(load_cursor_theme, *key)
+        _cursor["themes"] = {key: cands}
+    if not cands:
+        return None
+    r, (mx0, my0, mx1, my1) = size + 2, box(mon)
+    gx, gy = int(max(mx0, round(x) - r)), int(max(my0, round(y) - r))
+    gw, gh = int(min(mx1, round(x) + r)) - gx, int(min(my1, round(y) + r)) - gy
+    if gw < 4 or gh < 4:
+        return None
+    geom = f"{gx},{gy} {gw}x{gh}"
+    bare = await grab_region(geom, False, env)
+    painted = await grab_region(geom, True, env)
+    if bare[:2] != painted[:2] or await hypr_cursorpos() != pos:
+        return None                        # the pointer moved between the two
+    found = await asyncio.to_thread(match_cursor, cands, bare, painted, (x - gx) * scale, (y - gy) * scale)
+    return found["msg"] if found else None
+
+
+async def send_cursor_shape(ws, shape):
+    have = CURSOR_CLIENTS.get(ws)
+    if have is None or ws.closed:
+        return
+    msg = shape if shape["id"] not in have else {k: v for k, v in shape.items() if k != "png"}
+    have.add(shape["id"])
+    try:
+        await ws.send_str(json.dumps(msg))
+    except (ConnectionError, RuntimeError):
+        pass
+
+
+async def cursor_loop():
+    """While a page listens: watch the pointer and work out its shape when it moves (and every few
+    seconds while it rests, for shapes that change in place)."""
+    last, moved, checked, fails = None, 0.0, -10.0, 0
+    try:
+        while CURSOR_CLIENTS:
+            await asyncio.sleep(0.12)
+            try:
+                pos = await hypr_cursorpos()
+                now = time.monotonic()
+                if pos != last:
+                    last, moved = pos, now
+                if not ((moved > checked and now - checked > 0.18) or now - checked > 3):
+                    continue
+                checked = now
+                shape = await cursor_shape_at(pos)
+                fails = 0
+            except HELPER_ERRORS:
+                fails += 1
+                if fails >= 25:           # no Hyprland or no grim here: the page keeps its arrow
+                    print("cursor: shapes unavailable (no pointer position or screenshot)", flush=True)
+                    return
+                continue
+            if shape and shape is not _cursor["shape"]:
+                _cursor["shape"] = shape
+                for ws in list(CURSOR_CLIENTS):
+                    await send_cursor_shape(ws, shape)
+    finally:
+        _cursor["task"] = None
+
+
+async def cursor_ws(request):
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    if not ws_origin_ok(request):
+        raise web.HTTPForbidden(text="bad origin")
+    if len(CURSOR_CLIENTS) >= 8:
+        raise web.HTTPServiceUnavailable(text="too many listeners")
+    ws = web.WebSocketResponse(heartbeat=20, max_msg_size=1024)
+    await ws.prepare(request)
+    CURSOR_CLIENTS[ws] = set()
+    try:
+        if _cursor["shape"]:
+            await send_cursor_shape(ws, _cursor["shape"])
+        if not _cursor["task"]:
+            _cursor["task"] = asyncio.create_task(cursor_loop())
+        async for _ in ws:        # nothing comes from the page; the loop ends on close
+            pass
+    finally:
+        CURSOR_CLIENTS.pop(ws, None)
     return ws
 
 
@@ -854,6 +1171,7 @@ def main():
         web.get("/api/overview", overview_get),
         web.post("/api/overview", overview_post),
         web.get("/api/audio", audio_ws),
+        web.get("/api/cursor", cursor_ws),
         web.get("/api/files", files_list),
         web.get("/api/download", files_download),
         web.post("/api/upload", files_upload),

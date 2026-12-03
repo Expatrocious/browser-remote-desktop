@@ -40,6 +40,8 @@ body { background: var(--rd-page); }
 #rd-cursor { position: fixed; left: 0; top: 0; width: 22px; height: 22px; z-index: 6; pointer-events: none;
   display: none; filter: drop-shadow(0 1px 1.5px rgba(0,0,0,.45)); will-change: transform; }
 #rd-cursor.on { display: block; }
+#rd-cursor.shaped { width: auto; height: auto; filter: none; }   /* the theme's cursors carry their own shadow */
+#rd-cursor img { display: block; }
 #rd-press-ring { position: fixed; left: 0; top: 0; width: 52px; height: 52px; border-radius: 50%; z-index: 7;
   pointer-events: none; background: rgba(160, 170, 166, 0.38); border: 2px solid rgba(235, 240, 238, 0.7);
   opacity: 0; transform-origin: 26px 26px; }

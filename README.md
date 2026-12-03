@@ -21,6 +21,7 @@ This project puts a small, password-protected web server in front of [wayvnc](ht
 - **Show all windows**, like Mission Control on a Mac: swipe up with four fingers, or tap the first button in the menu. Every window shows as a live thumbnail; tap one and the phone zooms to it, ready to use. On Hyprland with [Quickshell](https://quickshell.org) (`qs`) installed.
 - **The whole iPhone keyboard types:** currency symbols, accented letters and Cyrillic. On Hyprland, a generated keyboard layout covers every character the iPhone's English and Russian keyboards can type, and each start re-checks it against your shortcuts, so typing never fires one. On other compositors it uses plain US and offers to paste anything else.
 - **Sound** from the computer, streamed as Opus (PipeWire and ffmpeg).
+- **The real cursor shape** on the phone's pointer and a mouse's pointer: resize arrows on window edges, the text bar, the hand over links (Hyprland with an Xcursor theme, and `grim`).
 - **Files:** browse, upload to and download from your home folder.
 - **Clipboard both ways.** "Send and paste" puts your text on the desktop's clipboard and pastes it with Super+V (Omarchy's paste for every app, terminals included). Ctrl+Shift+V and Ctrl+V are one tap away in the menu for other desktops.
 - **Private by default:** it listens on 127.0.0.1 only. Reach it from your own devices with Tailscale (`remote-desktop-publish private`), or make the login page public on purpose (`remote-desktop-publish public`).
@@ -32,7 +33,7 @@ This project puts a small, password-protected web server in front of [wayvnc](ht
 
 - A wlroots-based Wayland compositor (Hyprland, Sway, River, Wayfire, labwc and similar). GNOME and KDE use their own screen-sharing systems, which wayvnc doesn't support.
 - `wayvnc`, Python 3 with `aiohttp` (Arch: `python-aiohttp`; Debian/Ubuntu: `python3-aiohttp`; Fedora: `python3-aiohttp`), `curl`, `tar`, systemd user services.
-- Optional: `pw-record` (PipeWire) and `ffmpeg` for sound, `xkbcli` (libxkbcommon tools) for the extra keyboard characters, `qs` (Quickshell) for Show all windows, and [Tailscale](https://tailscale.com) to reach it from your phone.
+- Optional: `pw-record` (PipeWire) and `ffmpeg` for sound, `xkbcli` (libxkbcommon tools) for the extra keyboard characters, `qs` (Quickshell) for Show all windows, `grim` for the cursor shapes, and [Tailscale](https://tailscale.com) to reach it from your phone.
 
 Arch or Omarchy example:
 
@@ -75,7 +76,7 @@ Open the `https://` address it prints on your phone and sign in. On an iPhone, u
 phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:6080) ──> wayvnc (private unix socket) ──> your Wayland desktop
 ```
 
-- `webvnc.py` (aiohttp) serves the login page, noVNC and the client, and pipes the browser's WebSocket to wayvnc's unix socket. It also streams sound and handles files.
+- `webvnc.py` (aiohttp) serves the login page, noVNC and the client, and pipes the browser's WebSocket to wayvnc's unix socket. It also streams sound, works out the cursor's shape (Hyprland shares named cursors as a blank image, so the bridge compares two tiny screenshots around the pointer, with and without the cursor, against the cursor theme) and handles files.
 - `start-wayvnc` starts wayvnc with the generated keyboard layout, or plain US if the layout can't be checked or compiled.
 - `keymap/make-keymap.py` builds and checks that layout (Hyprland only).
 - `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If you have your own at `~/.config/show-all-windows/shell.qml`, that one is used.
