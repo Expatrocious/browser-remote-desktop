@@ -250,7 +250,8 @@ async def novnc_package(request):
 # ---------------------------------------------------------------------------
 # Desktop sound: PipeWire captures what the speakers play (default sink monitor),
 # sent as Opus packets (ffmpeg, 20 ms frames) or raw 48 kHz s16 stereo PCM.
-AUDIO_CLIENTS = set()
+AUDIO_CLIENTS = {}       # websocket -> when it last took a packet (a phone that vanished without closing goes stale)
+AUDIO_MAX = 4
 PW_RECORD = ["pw-record", "--raw", "-P", "stream.capture.sink=true", "-P", "node.name=rd-audio-capture",
              "-P", "node.description=Remote desktop sound", "-P", "media.role=Music",
              "--format", "s16", "--rate", "48000", "--channels", "2", "--latency", "20ms", "-"]
@@ -279,6 +280,22 @@ async def ogg_packets(stream):
                 partial = b""
 
 
+def audio_log(msg):
+    print("audio: " + msg, flush=True)
+
+
+def audio_note(raw):
+    """The page's short report of what went wrong on its side, as one clean log line (or None)."""
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(d, dict):
+        return None
+    clean = lambda v: re.sub(r"[^\w .:=+-]", "", str(v))[:40]
+    return " ".join(f"{k}={clean(d[k])}" for k in ("event", "ctx", "why", "heals", "buf", "under", "hidden") if k in d) or None
+
+
 def ws_origin_ok(request) -> bool:
     origin = request.headers.get("Origin", "")
     host = request.headers.get("X-Forwarded-Host") or request.host
@@ -290,15 +307,24 @@ async def audio_ws(request):
         raise web.HTTPForbidden()
     if not ws_origin_ok(request):
         raise web.HTTPForbidden(text="bad origin")
-    if len(AUDIO_CLIENTS) >= 4:
-        raise web.HTTPServiceUnavailable(text="too many listeners")
+    if len(AUDIO_CLIENTS) >= AUDIO_MAX:
+        # a listener that has taken no packets for a while is a phone that dropped off without
+        # closing: let the new listener have its place instead of refusing it
+        stale = min(AUDIO_CLIENTS, key=AUDIO_CLIENTS.get)
+        if time.monotonic() - AUDIO_CLIENTS[stale] < 3:
+            raise web.HTTPServiceUnavailable(text="too many listeners")
+        AUDIO_CLIENTS.pop(stale, None)
+        asyncio.ensure_future(stale.close(message=b"replaced by a newer listener"))
+        audio_log("dropped a stuck listener to make room")
     codec = request.query.get("codec", "pcm")
     if codec not in ("opus", "pcm"):
         codec = "pcm"
-    ws = web.WebSocketResponse(heartbeat=30, max_msg_size=4096)
+    ws = web.WebSocketResponse(heartbeat=10, max_msg_size=4096)     # a dead connection is noticed in ~15 s
     await ws.prepare(request)
     procs = []
-    AUDIO_CLIENTS.add(ws)
+    t0 = time.monotonic()
+    AUDIO_CLIENTS[ws] = t0
+    audio_log(f"listener connected ({codec}), {len(AUDIO_CLIENTS)} listening")
     try:
         if codec == "opus":
             rfd, wfd = os.pipe()
@@ -325,9 +351,13 @@ async def audio_ws(request):
                         if n <= 2:            # OpusHead, OpusTags
                             continue
                         await ws.send_bytes(pkt)
+                        if ws in AUDIO_CLIENTS:
+                            AUDIO_CLIENTS[ws] = time.monotonic()
                 else:
                     while True:
                         await ws.send_bytes(await procs[0].stdout.readexactly(3840))   # 20 ms
+                        if ws in AUDIO_CLIENTS:
+                            AUDIO_CLIENTS[ws] = time.monotonic()
             except (asyncio.IncompleteReadError, ConnectionError, ValueError, RuntimeError):
                 pass
             finally:
@@ -335,14 +365,20 @@ async def audio_ws(request):
                     await ws.close(message=b"audio ended")
 
         task = asyncio.create_task(pump())
-        async for _ in ws:            # client messages are ignored; loop ends on close
-            pass
+        notes = 0
+        async for msg in ws:          # the page only sends short reports of trouble on its side; loop ends on close
+            if msg.type == WSMsgType.TEXT and notes < 50:
+                line = audio_note(msg.data)
+                if line:
+                    notes += 1
+                    audio_log("page reports " + line)
         task.cancel()
     except OSError:
         if not ws.closed:
             await ws.close(message=b"audio capture failed")
     finally:
-        AUDIO_CLIENTS.discard(ws)
+        AUDIO_CLIENTS.pop(ws, None)
+        audio_log(f"listener left after {time.monotonic() - t0:.0f} s, {len(AUDIO_CLIENTS)} listening")
         for p in procs:
             if p.returncode is None:
                 try:

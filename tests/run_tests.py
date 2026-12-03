@@ -1253,7 +1253,50 @@ async def audio_tests(cdp):
     st = await cdp.js("({running: __rd.audio.running, codec: __rd.audio.codec, stats: __rd.audioStats || null})")
     check("audio: player runs in the page and buffers sound", st["running"] and st["stats"] and st["stats"]["bufferedMs"] > 30, str(st))
     check("audio: Opus is used when the browser can decode it", st["codec"] == "opus", str(st))
+    await audio_heal_tests(cdp)
     await cdp.js("__rd.audio.stop(); __rd.settings.set('sound', false); true")
+
+
+async def audio_heal_tests(cdp):
+    """12/2026: on an iPhone the sound stopped and stayed off until a reload. The player heals itself."""
+    async def until(expr, tries=40, delay=0.2):
+        for _ in range(tries):
+            if await cdp.js(expr):
+                return True
+            await asyncio.sleep(delay)
+        return False
+    health = "__rd.audio.health()"
+    flowing = "(__rd.audio.running && __rd.audioStats && __rd.audioStats.bufferedMs > 30 && __rd.audio.health().fedAgo < 500)"
+    # a stream that goes quiet without closing (a dead connection) is restarted by the watchdog
+    h0 = (await cdp.js(health))["heals"]
+    await cdp.js("__rd.audio._test.stall(); true")
+    ok = await until(f"__rd.audio.health().heals > {h0}", tries=30)
+    h = await cdp.js(health)
+    check("audio heal: a stream that goes quiet is restarted", ok and h["lastHeal"] == "no sound data", str(h))
+    check("audio heal: sound flows again after the restart", await until(flowing, tries=15), str(await cdp.js(health)))
+    # the browser pauses the player and its resume() never answers (an iPhone, until a tap)
+    await cdp.js("(() => { const c = __rd.audio._test.context(); c.resume = () => new Promise(() => {}); c.suspend(); return true; })()")
+    ok = await until("__rd.audio.health().tapNeeded", tries=20)
+    toast = await cdp.js("(() => { const t = document.getElementById('rd-toast'); return t && t.classList.contains('on') ? t.textContent : ''; })()")
+    check("audio heal: a paused player asks for a tap", ok and "Tap anywhere to turn the sound back on" in (toast or ""), f"tapNeeded={ok} toast={toast!r}")
+    await cdp.js("(() => { delete __rd.audio._test.context().resume; document.dispatchEvent(new PointerEvent('pointerup', {bubbles: true})); return true; })()")
+    ok = await until("__rd.audio.health().ctx === 'running' && !__rd.audio.health().tapNeeded", tries=20)
+    check("audio heal: a tap resumes the sound", ok and await until(flowing, tries=15), str(await cdp.js(health)))
+    # start() must never hang on a resume() that never answers (it used to lock the sound off until a reload)
+    await cdp.js("(() => { __rd.audio.stop(); __rd.audio._test.context().resume = () => new Promise(() => {}); return true; })()")
+    t0 = asyncio.get_running_loop().time()
+    await cdp.js("__rd.audio.start().then(() => true)")
+    took = asyncio.get_running_loop().time() - t0
+    h = await cdp.js(health)
+    check("audio heal: start() gives up on a stuck resume() instead of locking up", took < 4 and not h["starting"] and not h["running"] and h["tapNeeded"], f"took={took:.1f}s {h}")
+    await cdp.js("(() => { delete __rd.audio._test.context().resume; document.dispatchEvent(new PointerEvent('pointerup', {bubbles: true})); return true; })()")
+    check("audio heal: the next tap starts the sound", await until(flowing, tries=25), str(await cdp.js(health)))
+    # the page's reports reach the bridge's log
+    out = Path(os.environ.get("RD_FAKE_DIR", "/nonexistent"), "webvnc.out")
+    log = out.read_text() if out.exists() else ""
+    check("audio heal: the bridge logs listeners and the page's reports",
+          "audio: listener connected" in log and "audio: page reports event=restarted the stream" in log and "why=no sound data" in log,
+          "\n".join(l for l in log.splitlines() if l.startswith("audio:"))[-600:])
 
 
 async def background_pause_tests(cdp):
@@ -1271,6 +1314,8 @@ async def background_pause_tests(cdp):
         return False
     ok = await wait_for("__rd.connected()", True)
     check("background: connected before the test", ok)
+    await cdp.js("__rd.settings.set('sound', true); __rd.audio.start(); true")
+    sound_before = await wait_for("__rd.audio.running", True)
     # a visible page is never paused, even with a zero delay
     await cdp.js("__rd.settings.set('bgPauseMs', 0); __rd.backgroundCheck(); true")
     await settle(0.6)
@@ -1292,6 +1337,10 @@ async def background_pause_tests(cdp):
     await cdp.js("window.__hid = false; document.dispatchEvent(new Event('visibilitychange')); true")
     back = await wait_for("__rd.connected()", True)
     check("background: reconnects when the page is shown again", back)
+    sound_back = await wait_for("__rd.audio.running && !!__rd.audioStats && __rd.audio.health().fedAgo < 500", True)
+    check("background: the sound comes back by itself after the reconnect (no tap)", sound_before and sound_back,
+          f"before={sound_before} {await cdp.js('__rd.audio.health()')}")
+    await cdp.js("__rd.audio.stop(); __rd.settings.set('sound', false); true")
     await cdp.js("delete document.hidden; delete document.visibilityState; __rd.settings.set('bgPauseMs', 60000); true")
 
 
