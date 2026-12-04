@@ -1,5 +1,7 @@
 # Browser Remote Desktop for Wayland Linux
 
+More self-hosted builds that replace paid subscriptions, plus my exact stack: [expatrocious.github.io](https://expatrocious.github.io)
+
 Control your real Linux desktop from any browser, including Safari on an iPhone, with no app to install and no account to sign up for. It runs on your own computer and stays private on your own network.
 
 It was built for [Omarchy](https://omarchy.org) (Hyprland) and works on other wlroots-based Wayland compositors such as Sway.
