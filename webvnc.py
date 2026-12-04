@@ -516,12 +516,27 @@ async def displays_get(request):
     except (OSError, ValueError, asyncio.TimeoutError):
         return web.json_response({"outputs": []}, status=503)
     outputs, current = [], None
+    # Privacy screen on (2026-12-03): the real monitors only show the office cover, so offer the
+    # private copy of each one (PRIVACY-<monitor>) instead, labelled with the monitor's own name.
+    private = privacy_state()["on"]
+    real = {str(o.get("name", "")): str(o.get("description", "")) for o in outs or []}
     for o in outs or []:
-        outputs.append({"name": str(o.get("name", ""))[:64], "description": str(o.get("description", ""))[:160],
+        name = str(o.get("name", ""))[:64]
+        if private != name.startswith("PRIVACY-"):
+            continue
+        label = name[len("PRIVACY-"):] if private else name
+        desc = (f"Private copy of {real.get(label, label)}" if private else str(o.get("description", "")))[:160]
+        outputs.append({"name": name, "label": label, "description": desc,
                         "width": int(o.get("width", 0) or 0), "height": int(o.get("height", 0) or 0)})
         if o.get("captured"):
-            current = outputs[-1]["name"]
-    return web.json_response({"current": current, "outputs": outputs})
+            current = name
+    if private:   # left to right, as the monitors stand on the desk
+        try:
+            xs = {m.get("name"): (m.get("x", 0), m.get("y", 0)) for m in await hypr("monitors")}
+            outputs.sort(key=lambda o: xs.get(o["label"], (1 << 30, 0)))
+        except HELPER_ERRORS:
+            pass
+    return web.json_response({"current": current, "outputs": outputs, "privacy": private})
 
 
 async def displays_set(request):
@@ -532,12 +547,68 @@ async def displays_set(request):
     try:
         name = str((await request.json()).get("name", ""))
         outs = await wayvncctl("output-list")
-        if name not in {str(o.get("name")) for o in outs or []}:
+        names = {str(o.get("name")) for o in outs or []}
+        if privacy_state()["on"] and not name.startswith("PRIVACY-"):
+            name = "PRIVACY-" + name    # a real monitor shows only the office cover: use its copy
+        if name not in names:
             raise web.HTTPBadRequest(text="unknown output")
         await wayvncctl("output-set", name)
     except (OSError, ValueError, asyncio.TimeoutError):
         return web.json_response({"ok": False}, status=503)
     return web.json_response({"ok": True})
+
+
+# ===== Privacy screen (added 2026-12-03) =====
+# ~/.local/bin/privacy-mode hides the desktop from the office (the monitors show a screensaver,
+# the keyboard and mouse there stop working) while this remote desktop keeps showing everything.
+PRIVACY = os.environ.get("RD_PRIVACY", str(Path.home() / ".local/bin/privacy-mode"))
+PRIVACY_STATE = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "privacy-mode/state.json"
+PRIVACY_CONFIG = Path.home() / ".config/screensaver/config.json"
+PRIVACY_ACTIONS = {
+    "on": ("on",),
+    "off": ("off", "--lock"),          # locks first: the office screens come back to a lock screen
+    "off-unlocked": ("off",),          # for when you are at the computer
+    "keep-on": ("keep", "on"),
+    "keep-off": ("keep", "off"),
+}
+
+
+def privacy_state():
+    try:
+        st = json.loads(PRIVACY_STATE.read_text())
+    except (OSError, ValueError):
+        st = {}
+    try:
+        keep_pref = bool((json.loads(PRIVACY_CONFIG.read_text()).get("privacy") or {}).get("keep"))
+    except (OSError, ValueError, AttributeError):
+        keep_pref = False
+    on = bool(st.get("on"))
+    return {"available": os.access(PRIVACY, os.X_OK), "on": on, "keep": bool(st.get("keep")) if on else keep_pref}
+
+
+async def privacy_get(request):
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    return web.json_response(privacy_state())
+
+
+async def privacy_post(request):
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    if request.headers.get("X-RD-Request") != "1" or not same_origin(request):
+        raise web.HTTPForbidden(text="bad request origin")
+    try:
+        action = str((await request.json()).get("action", ""))
+    except ValueError:
+        raise web.HTTPBadRequest(text="bad body")
+    args = PRIVACY_ACTIONS.get(action)
+    if not args:
+        raise web.HTTPBadRequest(text="unknown action")
+    try:
+        code, out = await run(PRIVACY, *args, env=await session_env(), timeout=45)
+    except (OSError, asyncio.TimeoutError):
+        return web.json_response({"ok": False, **privacy_state()}, status=503)
+    return web.json_response({"ok": code == 0, "code": code, **privacy_state()})
 
 
 async def run(*args, env=None, capture=True, timeout=3):
@@ -822,6 +893,8 @@ def main():
         web.get("/api/download", files_download),
         web.post("/api/upload", files_upload),
         web.post("/api/displays", displays_set),
+        web.get("/api/privacy", privacy_get),
+        web.post("/api/privacy", privacy_post),
         web.get("/{path:.+}", static),
     ])
     web.run_app(app, host=HOST, port=PORT, access_log=None, print=None)

@@ -170,6 +170,65 @@ export function init(rd) {
     });
   }
 
+  // ===== Privacy screen (added 2026-12-03) =====
+  // The office monitors show a screensaver and the keyboard and mouse there stop working, while
+  // this view keeps showing (and controlling) everything. Runs ~/.local/bin/privacy-mode through
+  // /api/privacy. "Keep it on" lets it stay on with nobody connected (for when Claude works while you
+  // are away); otherwise it locks and ends by itself a few minutes after the last viewer leaves.
+  {
+    const s = section('Privacy screen', true);
+    const state = { on: false, keep: false, busy: false };
+    const info = el('small', { class: 'rd-hint', text: 'Checking…' });
+    const mainBtn = button('Turn on', () => act(state.on ? 'off' : 'on'), 'primary');
+    const plainOff = button('Turn off without locking', () => act('off-unlocked'));
+    const keepInput = el('input', { type: 'checkbox', role: 'switch' });
+    keepInput.addEventListener('change', () => act(keepInput.checked ? 'keep-on' : 'keep-off'));
+    s.append(row('Privacy screen', el('div', { class: 'rd-btns' }, mainBtn, plainOff),
+      'The office screens show a screensaver and their keyboard and mouse stop working. You see and use everything here.'));
+    s.append(row('Keep it on when I disconnect', rd.ui.switchFor(keepInput),
+      'On: it stays on until you turn it off here (or ask Claude), so Claude can work while you are away. Off: it locks the computer and ends a few minutes after you leave.'));
+    s.append(info);
+    function render() {
+      mainBtn.textContent = state.on ? 'Turn off and lock' : 'Turn on';
+      mainBtn.disabled = state.busy;
+      plainOff.style.display = state.on ? '' : 'none';
+      plainOff.disabled = state.busy;
+      keepInput.checked = state.keep;
+      keepInput.disabled = state.busy;
+      info.textContent = state.busy ? 'Working…'
+        : state.on ? (state.keep ? 'On, and it stays on after you disconnect.' : 'On. It ends by itself a few minutes after you disconnect.')
+        : 'Off. The office screens show the desktop.';
+    }
+    async function load() {
+      try {
+        const r = await fetch('/api/privacy', { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        const d = await r.json();
+        s.closest('details').hidden = !d.available;
+        state.on = !!d.on; state.keep = !!d.keep;
+      } catch (e) { info.textContent = 'Could not read the privacy screen state.'; return; }
+      render();
+    }
+    async function act(action) {
+      state.busy = true; render();
+      try {
+        const r = await fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' },
+          body: JSON.stringify({ action }) });
+        const d = await r.json().catch(() => ({}));
+        state.on = !!d.on; state.keep = !!d.keep;
+        if (action === 'on') rd.toast(d.on ? 'Privacy screen on' : 'Could not turn on the privacy screen');
+        else if (action === 'off') rd.toast(d.on ? 'Could not turn it off' : 'Privacy screen off. The computer is locked: type your password to unlock.', 5000);
+        else if (action === 'off-unlocked') rd.toast(d.on ? 'Could not turn it off' : 'Privacy screen off');
+        else rd.toast(state.keep ? 'It will stay on after you disconnect' : 'It will end a few minutes after you disconnect');
+      } catch (e) { rd.toast('Could not reach the computer'); }
+      state.busy = false; render();
+      setTimeout(load, 1200);
+    }
+    rd.on('panel', ({ open }) => { if (open) load(); });
+    rd.on('connect', load);
+    render();
+  }
+
   // ===== Session options =====
   {
     const s = section('Session options', true);
@@ -384,13 +443,14 @@ export function init(rd) {
       const d = await r.json();
       displayBox.replaceChildren();
       const outs = Array.isArray(d.outputs) ? d.outputs : [];
+      if (d.privacy) displayBox.append(el('small', { class: 'rd-hint', text: 'Privacy screen is on: these are private copies of your monitors. The office sees only the cover.' }));
       if (outs.length <= 1) {
         displayBox.append(el('small', { class: 'rd-hint', text: outs.length ? `Showing ${outs[0].name} (${outs[0].width}×${outs[0].height}). Connect another monitor to choose between them.` : 'No displays found.' }));
         return;
       }
       for (const o of outs) {
         const b = el('button', { type: 'button', class: 'rd-display' + (o.name === d.current ? ' on' : ''), onclick: () => pickDisplay(o.name) },
-          el('strong', { text: o.name }), el('small', { text: `${o.description || ''} ${o.width}×${o.height}`.trim() }));
+          el('strong', { text: o.label || o.name }), el('small', { text: `${o.description || ''} ${o.width}×${o.height}`.trim() }));
         displayBox.append(b);
       }
     } catch (e) {
