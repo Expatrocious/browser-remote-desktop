@@ -174,7 +174,7 @@ export function init(rd) {
   // Covers the office display and locks the keyboard. "Keep locked" stops a disconnect
   // from turning that cover off (the work-computer bug).
   {
-    const s = section('Privacy screen');
+    const s = section('Privacy screen', true);
     const status = el('span', { class: 'rd-note', text: 'Checking…' });
     const keep = el('input', { type: 'checkbox', checked: true });
     const toggle = button('Turn on', async () => {
@@ -207,7 +207,10 @@ export function init(rd) {
     );
     body.append(s);
     rd.on('privacy-refresh', paint);
-    fetch('/api/privacy').then((r) => r.json()).then((data) => { if (data.available) paint(data); else s.hidden = true; }).catch(() => { s.hidden = true; });
+    fetch('/api/privacy').then((r) => r.json()).then((data) => {
+      if (data.available) paint(data);
+      else status.textContent = 'Privacy screen is not installed';
+    }).catch((e) => { status.textContent = e.message || 'Could not read privacy status'; });
   }
 
   // ===== Session options =====
