@@ -170,6 +170,46 @@ export function init(rd) {
     });
   }
 
+  // ===== Privacy screen =====
+  // Covers the office display and locks the keyboard. "Keep locked" stops a disconnect
+  // from turning that cover off (the work-computer bug).
+  {
+    const s = section('Privacy screen');
+    const status = el('span', { class: 'rd-note', text: 'Checking…' });
+    const keep = el('input', { type: 'checkbox', checked: true });
+    const toggle = button('Turn on', async () => {
+      toggle.disabled = true;
+      const action = status.dataset.on === '1' ? 'off' : (keep.checked ? 'on' : 'on-timed');
+      try {
+        const res = await fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' }, body: JSON.stringify({ action }) });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'failed');
+        paint(data);
+      } catch (e) { status.textContent = e.message; }
+      toggle.disabled = false;
+    });
+    keep.addEventListener('change', () => {
+      if (status.dataset.on === '1') {
+        fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' }, body: JSON.stringify({ action: keep.checked ? 'keep-on' : 'keep-off' }) }).catch(() => {});
+      }
+    });
+    function paint(data) {
+      status.dataset.on = data.on ? '1' : '0';
+      status.textContent = data.on ? (data.keep ? 'On, stays on if you disconnect' : 'On, ends a few minutes after you disconnect') : 'Off';
+      toggle.textContent = data.on ? 'Turn off and lock' : 'Turn on';
+      if (typeof data.keep === 'boolean') keep.checked = data.keep || !data.on;
+    }
+    s.append(
+      row('Office screen', status),
+      row('Keep locked when I disconnect', rd.ui.switchFor(keep)),
+      el('p', { class: 'rd-note', text: 'Checked: the cover stays up after you disconnect, so the office never sees the desktop. Unchecked: it ends after a few minutes and leaves the lock screen.' }),
+      rd.ui.btns(toggle)
+    );
+    body.append(s);
+    rd.on('privacy-refresh', paint);
+    fetch('/api/privacy').then((r) => r.json()).then((data) => { if (data.available) paint(data); else s.hidden = true; }).catch(() => { s.hidden = true; });
+  }
+
   // ===== Session options =====
   {
     const s = section('Session options', true);
@@ -467,7 +507,15 @@ export function init(rd) {
 
   // ===== footer =====
   panel.append(el('footer', {},
-    button('Disconnect', () => { closePanel(); rd.UI.disconnect(); }, 'danger'),
+    button('Disconnect', async () => {
+      closePanel();
+      const privacyOn = document.querySelector('#rd-panel [data-on="1"]');
+      const keep = [...document.querySelectorAll('#rd-panel input[type="checkbox"]')].find((el) => el.closest('.rd-row') && /Keep locked/.test(el.closest('.rd-row').textContent));
+      if (privacyOn && keep && keep.checked) {
+        await fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' }, body: JSON.stringify({ action: 'keep-on' }) }).catch(() => {});
+      }
+      rd.UI.disconnect();
+    }, 'danger'),
     el('form', { method: 'post', action: '/logout', class: 'rd-inline' }, el('button', { type: 'submit', class: 'rd-btn', text: 'Sign out' })),
   ));
 

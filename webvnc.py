@@ -893,6 +893,63 @@ async def displays_set(request):
     return web.json_response({"ok": True})
 
 
+PRIVACY_BIN = Path.home() / ".local/bin/privacy-mode"
+
+async def privacy_state():
+    code, out = await run(str(PRIVACY_BIN), "status")
+    if code != 0:
+        return None
+    text = (out or b"").decode(errors="replace").strip()
+    on = text.startswith("on")
+    keep = "kept on" in text
+    if not on:
+        try:
+            cfg = json.loads((Path.home() / ".config/screensaver/config.json").read_text())
+            keep = bool((cfg.get("privacy") or {}).get("keep"))
+        except (OSError, ValueError):
+            keep = False
+    return {"available": True, "on": on, "keep": keep, "status": text}
+
+async def privacy_get(request):
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    if not PRIVACY_BIN.is_file():
+        return web.json_response({"available": False, "on": False, "keep": False})
+    try:
+        data = await privacy_state()
+    except (OSError, ValueError, asyncio.TimeoutError):
+        return web.json_response({"available": False, "on": False, "keep": False}, status=503)
+    return web.json_response(data or {"available": False, "on": False, "keep": False})
+
+async def privacy_post(request):
+    """Turn the privacy screen on or off. 'keep' stops a disconnect from ending it."""
+    if not valid_session(request):
+        raise web.HTTPForbidden()
+    if request.headers.get("X-RD-Request") != "1" or not same_origin(request):
+        raise web.HTTPForbidden(text="bad request origin")
+    if not PRIVACY_BIN.is_file():
+        raise web.HTTPNotFound(text="privacy mode is not installed")
+    action = str((await request.json()).get("action", ""))
+    commands = {
+        "on": ["on", "--keep"],          # stay on after the phone disconnects
+        "on-timed": ["on"],              # old behavior: end a few minutes after disconnect
+        "off": ["off", "--lock"],        # lift the cover but leave the screen locked
+        "off-unlocked": ["off"],
+        "keep-on": ["keep", "on"],
+        "keep-off": ["keep", "off"],
+    }
+    if action not in commands:
+        raise web.HTTPBadRequest(text="unknown action")
+    try:
+        code, out = await run(str(PRIVACY_BIN), *commands[action], timeout=8)
+    except (OSError, asyncio.TimeoutError):
+        return web.json_response({"ok": False}, status=503)
+    if code != 0:
+        return web.json_response({"ok": False, "error": (out or b"privacy-mode failed").decode(errors="replace").strip()[:200]}, status=409)
+    data = await privacy_state()
+    return web.json_response({"ok": True, **(data or {})})
+
+
 async def run(*args, env=None, capture=True, timeout=3):
     """Run a helper program: (exit code, output). Raises OSError or asyncio.TimeoutError."""
     proc = await asyncio.create_subprocess_exec(
@@ -1176,6 +1233,8 @@ def main():
         web.get("/api/download", files_download),
         web.post("/api/upload", files_upload),
         web.post("/api/displays", displays_set),
+        web.get("/api/privacy", privacy_get),
+        web.post("/api/privacy", privacy_post),
         web.get("/{path:.+}", static),
     ])
     web.run_app(app, host=HOST, port=PORT, access_log=None, print=None)
