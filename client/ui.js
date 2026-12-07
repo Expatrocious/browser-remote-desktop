@@ -702,14 +702,85 @@ export function init(rd) {
     ['Del', [K.XK_Delete, 'Delete']],
   ];
   const modBtns = {};
+  const btnActions = new WeakMap();
   let lastModTap = {};
-  // keep the phone keyboard open while tapping the bar
-  bar.addEventListener('pointerdown', (e) => e.preventDefault());
-  bar.addEventListener('touchstart', (e) => { if (e.target.closest('button')) e.preventDefault(); }, { passive: false });
-  function tapKey(fn) { return (e) => { e.preventDefault(); fn(); }; }
-  PLAIN.slice(0, 2).forEach(([label, k]) => bar.append(el('button', { type: 'button', text: label, onclick: tapKey(() => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }) })));
+  let lastTouchTapAt = -1e9;
+  let barTap = null;
+  function addBarBtn(props, fn) {
+    const b = el('button', Object.assign({ type: 'button' }, props));
+    btnActions.set(b, fn);
+    bar.append(b);
+    return b;
+  }
+  // Touch handling: do NOT preventDefault on touchstart — cancelling touchstart suppresses
+  // click on touch screens (which broke every button on iPhone) and blocks horizontal pan-x
+  // scrolling. Instead, fire clean taps on touchend with preventDefault (keeps the phone
+  // keyboard open and suppresses ghost click) while letting sideways drags scroll the bar.
+  bar.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    if (e.pointerType !== 'touch') e.preventDefault();   // mouse clicks keep desktop/keyboard focus
+  });
+  bar.addEventListener('touchstart', (e) => {
+    e.stopPropagation();
+    if (e.touches.length !== 1) {
+      if (barTap && barTap.btn) barTap.btn.classList.remove('pressed');
+      barTap = null;
+      return;
+    }
+    const t = e.touches[0];
+    const btn = e.target.closest('button');
+    if (btn && bar.contains(btn)) {
+      barTap = { id: t.identifier, btn, x: t.clientX, y: t.clientY, scrollLeft: bar.scrollLeft, moved: false };
+      btn.classList.add('pressed');
+    } else {
+      barTap = null;
+    }
+  }, { passive: true });
+  bar.addEventListener('touchmove', (e) => {
+    e.stopPropagation();
+    if (!barTap || barTap.moved) return;
+    for (const t of e.touches) {
+      if (t.identifier === barTap.id) {
+        if (Math.hypot(t.clientX - barTap.x, t.clientY - barTap.y) > 10 || Math.abs(bar.scrollLeft - barTap.scrollLeft) > 2) {
+          barTap.moved = true;
+          barTap.btn.classList.remove('pressed');
+        }
+        break;
+      }
+    }
+  }, { passive: true });
+  bar.addEventListener('touchend', (e) => {
+    e.stopPropagation();
+    if (!barTap) return;
+    let ended = null;
+    for (const t of e.changedTouches) if (t.identifier === barTap.id) { ended = t; break; }
+    if (!ended) return;
+    const tap = barTap;
+    barTap = null;
+    tap.btn.classList.remove('pressed');
+    if (tap.moved || Math.hypot(ended.clientX - tap.x, ended.clientY - tap.y) > 10 || Math.abs(bar.scrollLeft - tap.scrollLeft) > 2) return;
+    if (e.cancelable) e.preventDefault();   // keep phone keyboard focused & suppress trailing click
+    lastTouchTapAt = performance.now();
+    const fn = btnActions.get(tap.btn);
+    if (fn) fn();
+  }, { passive: false });
+  bar.addEventListener('touchcancel', (e) => {
+    e.stopPropagation();
+    if (barTap && barTap.btn) barTap.btn.classList.remove('pressed');
+    barTap = null;
+  }, { passive: true });
+  bar.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (performance.now() - lastTouchTapAt < 500) return;   // already handled by touchend
+    const btn = e.target.closest('button');
+    const fn = btn && btnActions.get(btn);
+    if (fn) { e.preventDefault(); fn(); }
+  });
+  bar.addEventListener('contextmenu', (e) => e.preventDefault());
+
+  PLAIN.slice(0, 2).forEach(([label, k]) => addBarBtn({ text: label }, () => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }));
   for (const [name, label] of MODS) {
-    const b = el('button', { type: 'button', class: 'mod', text: label, onclick: tapKey(() => {
+    const b = addBarBtn({ class: 'mod', text: label }, () => {
       const now = performance.now();
       const st = rd.sticky[name];
       let next;
@@ -718,14 +789,12 @@ export function init(rd) {
       else next = 0;
       lastModTap[name] = now;
       rd.setSticky(name, next);
-    }) });
+    });
     modBtns[name] = b;
-    bar.append(b);
   }
-  PLAIN.slice(2).forEach(([label, k]) => bar.append(el('button', { type: 'button', text: label, onclick: tapKey(() => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }) })));
+  PLAIN.slice(2).forEach(([label, k]) => addBarBtn({ text: label }, () => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }));
   // shows the phone keyboard when it is closed, hides it when it is open
-  const kbBtn = el('button', { type: 'button', class: 'kb', 'aria-label': 'Show keyboard', text: '⌨︎↑', onclick: tapKey(() => (keyboardOpen() ? hideKeyboard() : showKeyboard())) });
-  bar.append(kbBtn);
+  const kbBtn = addBarBtn({ class: 'kb', 'aria-label': 'Show keyboard', text: '⌨︎↑' }, () => (keyboardOpen() ? hideKeyboard() : showKeyboard()));
   rd.on('sticky', (s) => { for (const [n, b] of Object.entries(modBtns)) { b.classList.toggle('on', s[n] === 1); b.classList.toggle('lock', s[n] === 2); } });
 
   // Shown only while "Extra keys bar" is switched on in the menu: whether or not the

@@ -404,7 +404,83 @@ async def keyboard_bar_tests(cdp):
     check("phone keyboard: return sends one Return", ks == [(0xff0d, True), (0xff0d, False)], str(ks))
     attrs = await cdp.js("(() => { const b = document.getElementById('noVNC_keyboardinput'); return [b.getAttribute('autocorrect'), b.getAttribute('autocapitalize'), getComputedStyle(b).fontSize]; })()")
     check("phone keyboard: autocorrect off, 16px (no iOS zoom)", attrs == ["off", "off", "16px"], str(attrs))
-    # D. sticky Shift from the bar still applies to the next typed character
+    # D. real touch taps on the extra keys bar work (12/7 fix: cancelling touchstart used to kill click on iPhone)
+    async def bar_btn(label):
+        return await cdp.js(f"""(() => {{
+          const bar = document.getElementById('rd-keys');
+          const b = [...bar.querySelectorAll('button')].find(x => x.textContent.trim() === {label!r});
+          if (!b) return null;
+          b.scrollIntoView({{ inline: 'center', behavior: 'instant' }});
+          const r = b.getBoundingClientRect();
+          return [Math.round(r.left + r.width / 2), Math.round(r.top + r.height / 2)];
+        }})()""")
+    await cdp.js("document.getElementById('noVNC_keyboardinput').focus(); true")
+    await settle()
+    # 1) Touch-tap Esc: sends Escape down+up AND keeps the phone keyboard focused
+    p_esc = await bar_btn("Esc")
+    m = len(log_lines())
+    await cdp.tap([p_esc], hold=0.05)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    focused_after = await cdp.js("document.activeElement && document.activeElement.id")
+    check("keys bar: touch-tapping Esc sends Escape (once) and keeps keyboard open",
+          ks == [(0xff1b, True), (0xff1b, False)] and focused_after == "noVNC_keyboardinput",
+          f"ks={ks} active={focused_after}")
+    # 2) Touch-tap Tab
+    p_tab = await bar_btn("Tab")
+    m = len(log_lines())
+    await cdp.tap([p_tab], hold=0.05)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keys bar: touch-tapping Tab sends Tab", ks == [(0xff09, True), (0xff09, False)], str(ks))
+    # 3) Touch-tap Ctrl (sticky one-shot) then type 'c' -> Ctrl+C, then sticky clears
+    p_ctrl = await bar_btn("Ctrl")
+    await cdp.tap([p_ctrl], hold=0.05)
+    await settle()
+    ctrl_on = await cdp.js("__rd.sticky.Control === 1 && [...document.querySelectorAll('#rd-keys button.mod')][0].classList.contains('on')")
+    m = len(log_lines())
+    await cdp.call("Input.insertText", text="c")
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    ctrl_cleared = await cdp.js("__rd.sticky.Control === 0")
+    check("keys bar: touch-tapping Ctrl wraps next typed key and clears",
+          ctrl_on and ctrl_cleared and ks[:1] == [(0xffe3, True)] and (0x63, True) in ks and ks[-1] == (0xffe3, False),
+          f"on={ctrl_on} cleared={ctrl_cleared} ks={ks}")
+    # 4) Double touch-tap Shift -> locked (2), tap again -> off (0)
+    p_shift = await bar_btn("⇧ Shift")
+    await cdp.tap([p_shift], hold=0.04)
+    await asyncio.sleep(0.08)
+    await cdp.tap([p_shift], hold=0.04)
+    await settle()
+    shift_locked = await cdp.js("__rd.sticky.Shift === 2")
+    await cdp.tap([p_shift], hold=0.04)
+    await settle()
+    shift_off = await cdp.js("__rd.sticky.Shift === 0")
+    check("keys bar: double touch-tap locks Shift, next tap clears it", shift_locked and shift_off, f"locked={shift_locked} off={shift_off}")
+    # 5) Touch-tap arrow button on the bar
+    p_right = await bar_btn("→")
+    m = len(log_lines())
+    await cdp.tap([p_right], hold=0.05)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keys bar: touch-tapping → sends Right arrow", ks == [(0xff53, True), (0xff53, False)], str(ks))
+    # 6) Horizontal swipe across the bar does NOT accidentally fire a key
+    p_esc2 = await bar_btn("Esc")
+    m = len(log_lines())
+    await cdp.swipe([p_esc2], 60, 0, steps=6)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("keys bar: horizontal swipe across buttons does not fire a key", ks == [], str(ks))
+    # 7) Touch-tap keyboard toggle button hides then shows the keyboard
+    p_kb = await cdp.js("""(() => { const b = document.querySelector('#rd-keys .kb'); b.scrollIntoView({ inline: 'end', behavior: 'instant' }); const r = b.getBoundingClientRect(); return [Math.round(r.left + r.width/2), Math.round(r.top + r.height/2)]; })()""")
+    await cdp.tap([p_kb], hold=0.05)
+    await settle(0.25)
+    kb_hid = await cdp.js("document.activeElement && document.activeElement.id !== 'noVNC_keyboardinput'")
+    await cdp.tap([p_kb], hold=0.05)
+    await settle(0.25)
+    kb_show = await cdp.js("document.activeElement && document.activeElement.id === 'noVNC_keyboardinput'")
+    check("keys bar: touch-tapping keyboard button toggles keyboard off and on", kb_hid and kb_show, f"hid={kb_hid} show={kb_show}")
+    # D2. sticky Shift from the bar still applies to the next typed character
     await cdp.js("__rd.setSticky('Shift', 1); document.getElementById('noVNC_keyboardinput').focus(); true")
     m = len(log_lines())
     await cdp.call("Input.insertText", text="a")
@@ -846,6 +922,19 @@ async def mouse_tests(cdp):
     await settle()
     ev = since(m, "ptr")
     check("mouse: drag holds the left button while moving", len([e for e in ev if e["mask"] == 1]) >= 3 and ev[-1]["mask"] == 0, str(ev[:2] + ev[-2:]))
+    # Extra keys bar also works via real mouse clicks (without sending clicks to the desktop)
+    await cdp.js("__rd.settings.set('keysbar', true); true")
+    await settle()
+    p_esc = await cdp.js("""(() => { const b = [...document.querySelectorAll('#rd-keys button')].find(x => x.textContent === 'Esc');
+      const r = b.getBoundingClientRect(); return [Math.round(r.left + r.width/2), Math.round(r.top + r.height/2)]; })()""")
+    m = len(log_lines())
+    await cdp.mouse("mousePressed", p_esc[0], p_esc[1], button="left", buttons=1)
+    await cdp.mouse("mouseReleased", p_esc[0], p_esc[1], button="left", buttons=0)
+    await settle()
+    ks = [(e["keysym"], e["down"]) for e in since(m, ("qkey", "key"))]
+    check("mouse: clicking Esc on the extra keys bar sends Escape once", ks == [(0xff1b, True), (0xff1b, False)], str(ks))
+    await cdp.js("__rd.settings.set('keysbar', false); true")
+    await settle()
     check("mouse: no JavaScript errors", not cdp.errors, " | ".join(cdp.errors[:5]))
 
 
@@ -1469,6 +1558,7 @@ async def main():
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
                               file_tests, audio_tests, cursor_tests, background_pause_tests):
                     if not only or group.__name__ in only:
+                        await cdp.call("Page.bringToFront")
                         await group(cdp)
             finally:
                 reader.cancel()

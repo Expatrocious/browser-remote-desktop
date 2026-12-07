@@ -24,6 +24,6 @@ env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DISPLAY \
   python3 -I "$D/../webvnc.py" > "$W/webvnc.out" 2>&1 &
 BRIDGE=$!
 setsid chromium --headless=new --remote-debugging-port=9333 --user-data-dir="$W/profile" --no-first-run \
-  --disable-gpu --autoplay-policy=no-user-gesture-required about:blank > "$W/chrome.out" 2>&1 &
+  --disable-gpu --disable-gpu-vsync --disable-frame-rate-limit --autoplay-policy=no-user-gesture-required about:blank > "$W/chrome.out" 2>&1 &
 sleep 3
 cd "$D" && RD_FAKE_DIR="$W" timeout 600 python3 -I run_tests.py

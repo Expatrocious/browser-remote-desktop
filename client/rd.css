@@ -209,13 +209,17 @@ body { background: var(--rd-page); }
 
 /* ---------- extra keys bar (above the phone keyboard) ---------- */
 #rd-keys { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: none; gap: 6px; overflow-x: auto;
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)); background: var(--rd-bg); border-top: 1px solid var(--rd-line);
-  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); scrollbar-width: none; }
+  padding: 6px calc(8px + env(safe-area-inset-right, 0px)) calc(6px + env(safe-area-inset-bottom, 0px)) calc(8px + env(safe-area-inset-left, 0px));
+  background: var(--rd-bg); border-top: 1px solid var(--rd-line);
+  -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); scrollbar-width: none;
+  touch-action: pan-x; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
 #rd-keys.on { display: flex; }
 /* above the phone keyboard: no home-indicator padding (it made the bar look taller) */
 #rd-keys.lifted { padding-bottom: 6px; }
-#rd-keys button { flex: none; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--rd-line);
-  background: rgba(255,255,255,.07); color: var(--rd-text); font: 500 14px/1 var(--rd-font); }
+#rd-keys button { flex: none; box-sizing: border-box; margin: 0; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--rd-line);
+  background: rgba(255,255,255,.07); color: var(--rd-text); font: 500 14px/1 var(--rd-font);
+  touch-action: pan-x; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#rd-keys button.pressed, #rd-keys button:active { background: rgba(var(--rd-accent-rgb), .28); border-color: var(--rd-accent); }
 #rd-keys button.on { background: rgba(var(--rd-accent-rgb), .35); border-color: var(--rd-accent); }
 #rd-keys button.lock { background: var(--rd-accent); color: var(--rd-accent-ink); }
 #rd-keys button.kb { margin-left: auto; }
