@@ -1098,6 +1098,24 @@ async def view_tests(cdp):
         check(f"view: zoom {info['zoom']:.2f} (magnifying) is drawn sharp and exact in a screen-sized canvas",
               info["drawing"] and all(r["ok"] for r in rows) and info["tf"] in ("", "none") and info["op"] == "0" and info["size"] == info["want"], f"{info} {rows}")
 
+    # iOS "Request Desktop Website": the page is shown zoomed out (visual viewport scale < 1); the
+    # view counts that in its pixel density and a hint says how to switch back
+    st = await cdp.js("({webkit: __rd.webkitScalesBest, k: __rd.pixelRatio(), dpr: devicePixelRatio})")
+    check("iPhone: WebKit keeps the browser's own scaling while shrinking (12/1), at the screen's density",
+          st["webkit"] is True and abs(st["k"] - min(3, st["dpr"])) < 0.01, str(st))
+    await cdp.js("__rd.setZoom(1); true")
+    await cdp.call("Emulation.setPageScaleFactor", pageScaleFactor=0.5)
+    await settle(0.6)
+    st = await cdp.js("""(() => { __rd.desktopSiteHint(); const t = document.getElementById('rd-toast');
+      return {scale: visualViewport.scale, k: __rd.pixelRatio(), toast: t ? t.textContent : ''}; })()""")
+    await cdp.call("Emulation.setPageScaleFactor", pageScaleFactor=1)
+    await settle(0.4)
+    if st["scale"] < 0.9:
+        check("iPhone desktop-website mode: drawing counts the zoomed-out page and the hint names the fix",
+              abs(st["k"] - 3 * st["scale"]) < 0.05 and "Request Mobile Website" in st["toast"], str(st))
+    else:
+        skip("iPhone desktop-website mode", f"this Chromium would not zoom the page out ({st})")
+
     # pinch: the desktop point under the fingers stays under them, wherever the pointer is
     await cdp.js("__rd.setZoom(1); __rd.cursor.x = 1900; __rd.cursor.y = 1060; __rd.renderCursor(); true")   # pointer on the dock
     await settle()
@@ -1216,6 +1234,27 @@ async def bugfix_mouse_tests(cdp):
 async def desktop_zoom_tests(cdp):
     """Mouse/Mac style zoom: pinch-wheel, shortcuts, edge panning (desktop viewport)."""
     await cdp.js("__rd.setZoom(1); true")
+    await settle()
+    # 12/7 (his report: in a desktop browser text looks weird until zoomed in): Chromium shrinks a
+    # CSS-scaled canvas with plain bilinear filtering, which drops strokes from text, so outside
+    # WebKit the client draws the whole-screen view itself at 'high' quality, smoothing even when
+    # "Smooth scaling" is off (that switch is for crisp pixels when magnifying)
+    for smooth in ("true", "false"):
+        await cdp.js(f"__rd.settings.set('smooth', {smooth}); __rd.setZoom(1); true")
+        await settle(0.6)
+        st = await cdp.js("""(() => { const v = document.getElementById('rd-view'), c = __rd.rfb._canvas, k = __rd.pixelRatio();
+          return {webkit: __rd.webkitScalesBest, shrinking: __rd.shrinking(), drawing: __rd.usingDraw(), shown: getComputedStyle(v).display !== 'none',
+                  op: getComputedStyle(c).opacity, size: [v.width, v.height], want: [Math.round(innerWidth * k), Math.round(innerHeight * k)],
+                  paint: __rd.lastPaint}; })()""")
+        check(f"desktop browser: the whole-screen view is drawn smoothed at high quality (Smooth scaling {'on' if smooth == 'true' else 'off'})",
+              not st["webkit"] and st["shrinking"] and st["drawing"] and st["shown"] and st["op"] == "0" and st["size"] == st["want"]
+              and st["paint"] and st["paint"]["smooth"] is True and st["paint"]["quality"] == "high", str(st))
+    await cdp.js("__rd.setZoom(__rd.actualZoom() * 2, 640, 400); true")
+    await settle(0.6)
+    st = await cdp.js("({shrinking: __rd.shrinking(), drawing: __rd.usingDraw(), paint: __rd.lastPaint})")
+    check("desktop browser: Smooth scaling off still gives crisp pixels when magnifying",
+          not st["shrinking"] and st["drawing"] and st["paint"] and st["paint"]["smooth"] is False, str(st))
+    await cdp.js("__rd.settings.set('smooth', true); __rd.setZoom(1); true")
     await settle()
     # trackpad pinch = wheel with ctrlKey but no Ctrl key held -> local zoom, nothing sent
     m = len(log_lines())

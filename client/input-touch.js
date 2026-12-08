@@ -72,6 +72,18 @@ export function init(rd) {
 
   function scale() { return base ? (base.width / rd.fb().w) * view.zoom : 1; }  // screen px per fb px
 
+  // Device pixels per CSS pixel. iOS's "Request Desktop Website" lays the page out 980 px wide and
+  // shows it zoomed out (visualViewport.scale < 1) on top of devicePixelRatio: count that too, or
+  // the browser shrinks our picture a second time (12/7, his report: blurry until zoomed in).
+  function pixelRatio() {
+    const vv = window.visualViewport, s = vv && vv.scale > 0 ? vv.scale : 1;
+    return Math.min(3, (window.devicePixelRatio || 1) * s);
+  }
+  rd.pixelRatio = pixelRatio;
+  // shrinking = fewer screen pixels than desktop pixels (the whole 3440 px desktop in a window)
+  function shrinking() { return !!base && base.width * view.zoom * pixelRatio() / rd.fb().w < 0.999; }
+  rd.shrinking = shrinking;
+
   // where the desktop is on screen (CSS px); rd.canvasRect() and all pointer maths use this
   function viewRect() {
     if (!base) return null;
@@ -109,7 +121,7 @@ export function init(rd) {
   rd.redraw = () => redraw(false);
   function paint() {
     frame = 0;
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
+    const dpr = pixelRatio();
     const vw = window.innerWidth, vh = window.innerHeight;
     const W = Math.max(1, Math.round(vw * dpr)), H = Math.max(1, Math.round(vh * dpr));
     if (viewCanvas.width !== W || viewCanvas.height !== H) { viewCanvas.width = W; viewCanvas.height = H; }
@@ -122,11 +134,14 @@ export function init(rd) {
     const x1 = Math.min(vw, r.right), y1 = Math.min(vh, r.bottom);
     if (x1 <= x0 || y1 <= y0) return;
     const kx = src.width / r.width, ky = src.height / r.height;    // fb px per CSS px
-    vctx.imageSmoothingEnabled = !!rd.settings.get('smooth', true);
+    // "Smooth scaling" off gives crisp pixels when magnifying; a shrunken desktop always gets
+    // filtered, since skipping pixels drops strokes from text
+    vctx.imageSmoothingEnabled = shrinking() || !!rd.settings.get('smooth', true);
     vctx.imageSmoothingQuality = moving ? 'medium' : 'high';
     vctx.drawImage(src, (x0 - r.left) * kx, (y0 - r.top) * ky, (x1 - x0) * kx, (y1 - y0) * ky,
       x0 * dpr, y0 * dpr, (x1 - x0) * dpr, (y1 - y0) * dpr);
     rd.drawCount++;
+    rd.lastPaint = { smooth: vctx.imageSmoothingEnabled, quality: vctx.imageSmoothingQuality, dpr };   // for tests
   }
   // repaint whenever noVNC puts new desktop pixels on its canvas
   function watchDisplay() {
@@ -147,14 +162,19 @@ export function init(rd) {
     clampPan();
   }
 
-  // 12/1 later (his report: "the quality isn't as good as before when zoomed out"): drawImage
-  // downscaling the 4K desktop looks softer than the browser's own scaling, so the browser scales
-  // while zoomed out, and we draw only while magnifying (device px per desktop px >= 1), which is
-  // where iOS Safari blurred the CSS-scaled layer.
+  // 12/1 later (his report on the iPhone: "the quality isn't as good as before when zoomed out"):
+  // in WebKit, drawImage shrinking the big desktop looks softer than the browser's own scaling, so
+  // there the browser scales while zoomed out and we draw only while magnifying (device px per
+  // desktop px >= 1), where iOS Safari blurred the CSS-scaled layer.
+  // 12/7 (his report: in a desktop browser text looks weird until zoomed in): Chromium and Firefox
+  // shrink a CSS-scaled canvas with plain bilinear filtering, which drops strokes from text, while
+  // drawImage at 'high' quality filters it properly, so outside WebKit we draw at every zoom.
+  const ua = navigator.userAgent;
+  const webkitScalesBest = rd.isIOS || (/Safari\//.test(ua) && !/Chrome\/|Chromium\/|CriOS\/|Edg\/|OPR\/|Firefox\//.test(ua));
+  rd.webkitScalesBest = webkitScalesBest;
   function wantDraw() {
     if (!drawn || !base) return false;
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
-    return base.width * view.zoom * dpr / rd.fb().w >= 0.999;
+    return !webkitScalesBest || !shrinking();
   }
   rd.usingDraw = () => usingDraw;
   function applyTransform() {
@@ -167,6 +187,7 @@ export function init(rd) {
       redraw(true);
     } else {
       c.style.opacity = '';
+      canvasRendering();
       c.style.transformOrigin = '0 0';
       c.style.transform = view.zoom === 1 ? 'none' : `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
     }
@@ -576,10 +597,24 @@ export function init(rd) {
   rd.on('disconnect', () => { refresh(); redraw(false); });
   rd.on('mouseactive', () => renderCursor());
 
-  // smooth vs sharp scaling (CRD "Smooth scaling")
-  function applySmoothing() {
+  // iOS "Request Desktop Website" shows this page zoomed out, menus and all: say how to undo it, once
+  let desktopSiteHinted = false;
+  function desktopSiteHint() {
+    const vv = window.visualViewport;
+    if (desktopSiteHinted || !rd.isIOS || !vv || !(vv.scale < 0.9)) return;
+    desktopSiteHinted = true;
+    rd.toast('This page is open as a desktop website, which shrinks everything. For sharp text: aA in Safari, or ⋯ in Chrome, then Request Mobile Website.', 9000);
+  }
+  rd.desktopSiteHint = desktopSiteHint;
+  rd.on('connect', () => setTimeout(desktopSiteHint, 1500));
+
+  // smooth vs sharp scaling (CRD "Smooth scaling"): sharp only applies when magnifying
+  function canvasRendering() {
     const c = canvas();
-    if (c) c.style.imageRendering = rd.settings.get('smooth', true) ? 'auto' : 'pixelated';
+    if (c) c.style.imageRendering = shrinking() || rd.settings.get('smooth', true) ? 'auto' : 'pixelated';
+  }
+  function applySmoothing() {
+    canvasRendering();
     redraw(false);
   }
   rd.settings.on('smooth', applySmoothing);
