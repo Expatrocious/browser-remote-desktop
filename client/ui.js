@@ -5,6 +5,7 @@
 import { SOURCES, TARGETS, DEFAULT_MAP } from './input-keys.js';
 import keysyms from '../core/input/keysymdef.js';
 import { EXTRAS } from './keymap-extras.js';
+import { icon } from './icons.js';
 
 const host = (location.hostname.split('.')[0] || 'desktop');
 
@@ -46,7 +47,7 @@ export function init(rd) {
   // asks: easier to hit). A finger may wobble a little during a tap: only a clear
   // up/down move counts as a drag.
   const handle = el('button', { id: 'rd-handle', type: 'button', 'aria-label': 'Open session menu' },
-    el('span', { class: 'grip', 'aria-hidden': 'true' }), el('span', { class: 'chev', 'aria-hidden': 'true', text: '\u2039' }));
+    el('span', { class: 'grip', 'aria-hidden': 'true' }), el('span', { class: 'chev', 'aria-hidden': 'true' }, icon('chevronLeft', 12, 3)));
   document.body.append(handle);
   const handleTop = (f) => `calc(${(f * 100).toFixed(2)}% - var(--rd-handle-h) / 2)`;
   function placeHandle() {
@@ -100,20 +101,28 @@ export function init(rd) {
   const panel = el('aside', { id: 'rd-panel', 'aria-label': 'Session menu', 'aria-hidden': 'true' });
   document.body.append(scrim, panel);
 
-  const statusDot = el('span', { class: 'rd-dot' });
+  const statusDot = el('span', { class: 'rd-dot busy' });
   const statusText = el('span', { class: 'rd-status-text', text: 'Connecting…' });
   panel.append(el('header', {},
     el('div', { class: 'rd-title' }, el('strong', { text: host }), el('span', { class: 'rd-status' }, statusDot, statusText)),
-    el('button', { type: 'button', class: 'rd-icon-btn', 'aria-label': 'Close menu', text: '×', onclick: () => closePanel() }),
+    el('button', { type: 'button', class: 'rd-icon-btn', 'aria-label': 'Close menu', onclick: () => closePanel() }, icon('close', 20, 2.2)),
   ));
   const body = el('div', { class: 'rd-body' });
   panel.append(body);
 
+  // Opening a section eases its contents in. Done here, not in CSS: Chrome stops restyling a
+  // closed section's contents, so a CSS animation only played the first time it opened.
+  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   function section(title, open = false) {
     const det = el('details', { class: 'rd-section', open });
     det.append(el('summary', { text: title }));
     const content = el('div', { class: 'rd-section-body' });
     det.append(content);
+    det.addEventListener('toggle', () => {
+      if (!det.open || reduceMotion.matches || !content.animate) return;
+      content.animate([{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 260, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    });
     body.append(det);
     return content;
   }
@@ -140,9 +149,15 @@ export function init(rd) {
     return wrap;
   }
   const button = (text, onclick, cls = '') => el('button', { type: 'button', class: `rd-btn ${cls}`, text, onclick });
+  // Sliders paint the part left of the knob in the accent colour (rd.css reads --fill).
+  const fillRange = (r) => {
+    const min = +r.min || 0, max = +r.max || 100, v = Math.min(max, Math.max(min, +r.value));
+    r.style.setProperty('--fill', `${max > min ? ((v - min) / (max - min)) * 100 : 0}%`);
+  };
+  document.addEventListener('input', (e) => { if (e.target.classList && e.target.classList.contains('rd-range')) fillRange(e.target); }, true);
   const slots = {};
   rd.ui = {
-    row, button,
+    row, button, fillRange,
     btns: (...b) => el('div', { class: 'rd-btns' }, ...b),
     switchFor: (input) => el('label', { class: 'rd-switch' }, input, el('span', { class: 'rd-switch-ui', 'aria-hidden': 'true' })),
     slot: (name) => slots[name] || null,
@@ -283,7 +298,7 @@ export function init(rd) {
           } else kb.unlock();
         } catch (e) {}
       });
-      s.append(row('Full screen', el('label', { class: 'rd-switch' }, fs, el('span', { class: 'rd-switch-ui' }))));
+      s.append(row('Full screen', rd.ui.switchFor(fs)));
       if (navigator.keyboard && navigator.keyboard.lock) {
         s.append(row('Send system shortcuts in full screen', toggle('captureKeys', true), 'Cmd+Tab, Super and Alt+Tab reach the PC (Chrome/Edge)'));
       }
@@ -304,6 +319,7 @@ export function init(rd) {
       slider.max = String(max);
       slider.value = String(Math.round((rd.view.zoom || 1) * 100));
       label.textContent = slider.value + '%';
+      fillRange(slider);
     };
     slider.addEventListener('input', () => { if (rd.zoomTo) rd.zoomTo(+slider.value / 100); label.textContent = slider.value + '%'; });
     rd.on('zoom', syncZoom); rd.on('connect', syncZoom); rd.on('panel', ({ open }) => { if (open) syncZoom(); });
@@ -586,7 +602,7 @@ export function init(rd) {
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.classList.contains('on')) { e.preventDefault(); closePanel(); } }, true);
 
   // ---------- connection status ----------
-  function setStatus(text, ok) { statusText.textContent = text; statusDot.classList.toggle('ok', !!ok); }
+  function setStatus(text, ok) { statusText.textContent = text; statusDot.classList.toggle('ok', !!ok); statusDot.classList.remove('busy'); }
   rd.on('connect', () => {
     setStatus('Connected', true);
     handle.classList.add('ready');
@@ -597,6 +613,24 @@ export function init(rd) {
     }
   });
   rd.on('disconnect', () => setStatus('Disconnected', false));
+
+  // ---------- noVNC's disconnected screen (restyled in rd.css) ----------
+  // After Disconnect noVNC shows its own logo and a Connect button. Say what happened instead.
+  {
+    const dlg = document.getElementById('noVNC_connect_dlg');
+    if (dlg && !dlg.querySelector('.rd-conn-icon')) {
+      dlg.prepend(el('span', { class: 'rd-conn-icon', 'aria-hidden': 'true' }, icon('monitor', 28, 1.9)),
+        el('h2', { text: 'Disconnected' }), el('p', { text: 'Your desktop is still running. Tap Connect to see it again.' }));
+    }
+  }
+
+  // ---------- tab title ----------
+  // noVNC names the tab after the VNC server ("WayVNC - noVNC"); name it after the computer.
+  const pageTitle = `${host} · Remote desktop`;
+  const setTitle = () => { if (document.title !== pageTitle) document.title = pageTitle; };
+  setTitle();
+  rd.on('rfb', ({ rfb }) => rfb.addEventListener('desktopname', () => setTimeout(setTitle, 0)));
+  rd.on('connect', () => setTimeout(setTitle, 0));
 
   // ---------- on-screen keyboard + extra keys bar ----------
   const kbInput = () => document.getElementById('noVNC_keyboardinput');
@@ -737,18 +771,22 @@ export function init(rd) {
   const bar = el('div', { id: 'rd-keys', role: 'toolbar', 'aria-label': 'Extra keys' });
   document.body.append(bar);
   const MODS = [['Control', 'Ctrl'], ['Alt', 'Alt'], ['Super', '⌘ Super'], ['Shift', '⇧ Shift']];
+  // [label, key, icon]: the arrows are drawn (text arrows came out thin and small on some phones)
   const PLAIN = [
     ['Esc', [K.XK_Escape, 'Escape']], ['Tab', [K.XK_Tab, 'Tab']],
-    ['←', [K.XK_Left, 'ArrowLeft']], ['↑', [K.XK_Up, 'ArrowUp']], ['↓', [K.XK_Down, 'ArrowDown']], ['→', [K.XK_Right, 'ArrowRight']],
+    ['Left arrow', [K.XK_Left, 'ArrowLeft'], 'arrowLeft'], ['Up arrow', [K.XK_Up, 'ArrowUp'], 'arrowUp'],
+    ['Down arrow', [K.XK_Down, 'ArrowDown'], 'arrowDown'], ['Right arrow', [K.XK_Right, 'ArrowRight'], 'arrowRight'],
     ['Del', [K.XK_Delete, 'Delete']],
   ];
+  const plainBtn = ([label, k, ico]) => addBarBtn(ico ? { class: 'arrow', 'aria-label': label } : { text: label },
+    () => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }, ico ? icon(ico, 18, 2.1) : null);
   const modBtns = {};
   const btnActions = new WeakMap();
   let lastModTap = {};
   let lastTouchTapAt = -1e9;
   let barTap = null;
-  function addBarBtn(props, fn) {
-    const b = el('button', Object.assign({ type: 'button' }, props));
+  function addBarBtn(props, fn, ...kids) {
+    const b = el('button', Object.assign({ type: 'button' }, props), ...kids);
     btnActions.set(b, fn);
     bar.append(b);
     return b;
@@ -819,7 +857,7 @@ export function init(rd) {
   });
   bar.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  PLAIN.slice(0, 2).forEach(([label, k]) => addBarBtn({ text: label }, () => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }));
+  PLAIN.slice(0, 2).forEach(plainBtn);
   for (const [name, label] of MODS) {
     const b = addBarBtn({ class: 'mod', text: label }, () => {
       const now = performance.now();
@@ -833,9 +871,9 @@ export function init(rd) {
     });
     modBtns[name] = b;
   }
-  PLAIN.slice(2).forEach(([label, k]) => addBarBtn({ text: label }, () => { rd.sendKey(k[0], k[1], true); rd.sendKey(k[0], k[1], false); }));
+  PLAIN.slice(2).forEach(plainBtn);
   // shows the phone keyboard when it is closed, hides it when it is open
-  const kbBtn = addBarBtn({ class: 'kb', 'aria-label': 'Show keyboard', text: '⌨︎↑' }, () => (keyboardOpen() ? hideKeyboard() : showKeyboard()));
+  const kbBtn = addBarBtn({ class: 'kb', 'aria-label': 'Show keyboard' }, () => (keyboardOpen() ? hideKeyboard() : showKeyboard()), icon('keyboardShow', 22, 1.8));
   rd.on('sticky', (s) => { for (const [n, b] of Object.entries(modBtns)) { b.classList.toggle('on', s[n] === 1); b.classList.toggle('lock', s[n] === 2); } });
 
   // Shown only while "Extra keys bar" is switched on in the menu: whether or not the
@@ -844,8 +882,11 @@ export function init(rd) {
     const show = rd.connected() && !!rd.settings.get('keysbar', false) && !panel.classList.contains('on');
     bar.classList.toggle('on', show);
     const open = keyboardOpen();
-    kbBtn.textContent = open ? '⌨︎↓' : '⌨︎↑';
-    kbBtn.setAttribute('aria-label', open ? 'Hide keyboard' : 'Show keyboard');
+    if (kbBtn.dataset.open !== String(open)) {
+      kbBtn.dataset.open = String(open);
+      kbBtn.replaceChildren(icon(open ? 'keyboardHide' : 'keyboardShow', 22, 1.8));
+      kbBtn.setAttribute('aria-label', open ? 'Hide keyboard' : 'Show keyboard');
+    }
     positionBar();
   }
   rd.updateKeysBar = updateKeysBar;
@@ -885,7 +926,7 @@ export function init(rd) {
   const aGrip = el('button', { type: 'button', class: 'grip', 'aria-label': 'Move the arrow keys' });
   aGrip.innerHTML = '<svg viewBox="0 0 12 18" width="12" height="18" aria-hidden="true">' +
     [3, 9].map(x => [3, 9, 15].map(y => `<circle cx="${x}" cy="${y}" r="1.7"/>`).join('')).join('') + '</svg>';
-  const aClose = el('button', { type: 'button', class: 'x', 'aria-label': 'Hide the arrow keys', text: '×' });
+  const aClose = el('button', { type: 'button', class: 'x', 'aria-label': 'Hide the arrow keys' }, icon('close', 20, 2));
   const safeBox = el('div', { id: 'rd-safe', 'aria-hidden': 'true' });   // measures the screen's safe area
   arrows.append(aGrip);
   const held = new Map();                    // pointerId -> { keysym, code, btn }
@@ -897,9 +938,9 @@ export function init(rd) {
     rd.sendKey(h.keysym, h.code, false);
   }
   function arrowsReleaseAll() { for (const id of [...held.keys()]) arrowUp(id); }
-  for (const [name, label, keysym, code] of [['up', '↑', K.XK_Up, 'ArrowUp'], ['left', '←', K.XK_Left, 'ArrowLeft'],
-    ['down', '↓', K.XK_Down, 'ArrowDown'], ['right', '→', K.XK_Right, 'ArrowRight']]) {
-    const b = el('button', { type: 'button', class: `key ${name}`, 'aria-label': `${name} arrow`, text: label });
+  for (const [name, ico, keysym, code] of [['up', 'arrowUp', K.XK_Up, 'ArrowUp'], ['left', 'arrowLeft', K.XK_Left, 'ArrowLeft'],
+    ['down', 'arrowDown', K.XK_Down, 'ArrowDown'], ['right', 'arrowRight', K.XK_Right, 'ArrowRight']]) {
+    const b = el('button', { type: 'button', class: `key ${name}`, 'aria-label': `${name} arrow` }, icon(ico, 26, 2.2));
     b.addEventListener('pointerdown', (e) => {
       e.preventDefault(); e.stopPropagation();
       if (!rd.connected()) { rd.toast('Not connected'); return; }
@@ -1006,17 +1047,23 @@ export function init(rd) {
       ...rows,
       el('div', { class: 'rd-btns end' },
         button('Reset', () => { for (const [c] of SOURCES) selects[c].value = DEFAULT_MAP[c]; }),
-        button('Cancel', () => dialog.classList.remove('on')),
+        button('Cancel', () => closeDialog()),
         button('Save', () => {
           const out = {};
           for (const [c] of SOURCES) out[c] = selects[c].value;
           rd.settings.set('keymap', out);
-          dialog.classList.remove('on');
+          closeDialog();
           rd.toast('Key mappings saved');
         }, 'primary'))));
     dialog.classList.add('on');
+    const first = dialog.querySelector('select');
+    if (first && !rd.coarse) first.focus({ preventScroll: true });
   }
-  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.classList.remove('on'); });
+  const closeDialog = () => { if (!dialog.classList.contains('on')) return false; dialog.classList.remove('on'); if (!panel.classList.contains('on')) rd.focusRemote(); return true; };
+  dialog.addEventListener('click', (e) => { if (e.target === dialog) closeDialog(); });
+  // Esc closes the dialog first (it used to stay open, and the Esc closed the menu behind it)
+  // (on window, which hears the key before the menu's own Esc handler on document)
+  window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && closeDialog()) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
 
   // keep the panel's own typing away from the desktop
   for (const box of [panel, dialog]) {

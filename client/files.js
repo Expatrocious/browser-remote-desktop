@@ -4,10 +4,13 @@
 //  * Download: browse the PC's home folder (hidden files are never shown) and tap a file.
 //    On iPhone/iPad the file is handed to the share sheet ("Save to Files"), because
 //    downloads from home-screen web apps are broken on iOS.
+import { icon } from './icons.js';
+
 export function init(rd) {
   const slot = rd.ui && rd.ui.slot('files');
   if (!slot) return;
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  const ico = (name) => { const s = el('span', 'ico'); s.setAttribute('aria-hidden', 'true'); s.append(icon(name, 18, 1.8)); return s; };
 
   // ---------- upload ----------
   const picker = el('input'); picker.type = 'file'; picker.multiple = true; picker.hidden = true;
@@ -107,7 +110,7 @@ export function init(rd) {
       listEl.replaceChildren();
       if (d.parent !== null && d.parent !== undefined) {
         const up = el('button', 'rd-file dir'); up.type = 'button';
-        up.append(el('span', 'ico', '↑'), el('span', 'name', 'Up'));
+        up.append(ico('folderUp'), el('span', 'name', 'Up'));
         up.addEventListener('click', () => list(d.parent));
         listEl.append(up);
       }
@@ -115,7 +118,7 @@ export function init(rd) {
       for (const f of d.entries) {
         const b = el('button', 'rd-file' + (f.dir ? ' dir' : '')); b.type = 'button';
         const meta = f.dir ? '' : `${fmt(f.size)} · ${new Date(f.mtime * 1000).toLocaleDateString()}`;
-        b.append(el('span', 'ico', f.dir ? '▸' : '↓'), el('span', 'name', f.name), el('span', 'meta', meta));
+        b.append(ico(f.dir ? 'folder' : 'file'), el('span', 'name', f.name), el('span', 'meta', meta));
         const path = (d.dir ? d.dir + '/' : '') + f.name;
         b.addEventListener('click', () => f.dir ? list(path) : download(path, f.name, f.size));
         listEl.append(b);

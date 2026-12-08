@@ -9,6 +9,8 @@
 //      - mouse / trackpad: push the pointer against an edge of the window and the view slides
 //      - trackpad mode: the view follows the cursor;  touch mode: drag with two fingers
 //  * Quick toggle (Ctrl+Alt+Z or the fit button) flips between "whole screen" and your last zoom.
+import { icon } from './icons.js';
+
 const STEPS = [1, 1.25, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10];
 const EDGE = 30;            // px from a window edge that starts edge panning (mouse)
 const EDGE_SPEED = 22;      // px per frame at the very edge
@@ -45,11 +47,13 @@ export function init(rd) {
   // ---------- zoom bar (shown while zoomed in) ----------
   const bar = document.createElement('div');
   bar.id = 'rd-zoombar';
-  bar.innerHTML = '<button type="button" data-a="out" aria-label="Zoom out">−</button>' +
+  bar.innerHTML = '<button type="button" data-a="out" aria-label="Zoom out"></button>' +
     '<button type="button" data-a="pct" class="pct" aria-label="Zoom level">100%</button>' +
-    '<button type="button" data-a="in" aria-label="Zoom in">+</button>' +
-    '<button type="button" data-a="map" class="map" aria-label="Show or hide the overview map">▣</button>' +
-    '<button type="button" data-a="fit" aria-label="Fit whole screen">⤢</button>';
+    '<button type="button" data-a="in" aria-label="Zoom in"></button>' +
+    '<button type="button" data-a="map" class="map" aria-label="Show or hide the overview map"></button>' +
+    '<button type="button" data-a="fit" aria-label="Fit whole screen"></button>';
+  // drawn icons: the text symbols (− + ▣ ⤢) came out in different sizes, ▣ as an emoji on some phones
+  for (const [a, name] of [['out', 'minus'], ['in', 'plus'], ['map', 'map'], ['fit', 'fit']]) bar.querySelector(`[data-a=${a}]`).append(icon(name, 18, 2));
   document.body.append(bar);
   const pct = bar.querySelector('.pct'), mapBtn = bar.querySelector('.map');
   bar.addEventListener('click', (e) => {

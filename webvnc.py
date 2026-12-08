@@ -65,24 +65,58 @@ LOGIN_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Remote desktop</title>%PWA%
 <style>%THEME%
-:root{color-scheme:dark}
-body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--rd-page);
-font:15px/1.4 system-ui,sans-serif;color:var(--rd-text)}
-form{width:min(320px,86vw);padding:28px;border-radius:16px;background:rgba(255,255,255,.05);
-border:1px solid rgba(255,255,255,.12);display:grid;gap:14px}
-h1{font-size:18px;margin:0 0 4px}
-input{font:inherit;padding:11px 12px;border-radius:10px;border:1px solid rgba(255,255,255,.18);
-background:rgba(0,0,0,.25);color:inherit}
-button{font:inherit;padding:11px;border-radius:10px;border:0;background:var(--rd-accent);color:var(--rd-accent-ink);font-weight:600;cursor:pointer}
-.msg{color:var(--rd-danger);font-size:13px;min-height:1em}
+:root{color-scheme:dark;--out:cubic-bezier(.22,1,.36,1);--ease:cubic-bezier(.2,0,0,1)}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;min-height:100dvh;display:grid;place-items:center;padding:24px;
+background:radial-gradient(120% 70% at 50% 0%,rgba(var(--rd-accent-rgb),.12),transparent 62%),var(--rd-page);
+font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--rd-text)}
+form{width:min(340px,100%);padding:30px 26px 26px;border-radius:22px;background:rgba(var(--rd-bg-rgb),.72);
+border:1px solid rgba(var(--rd-text-rgb),.12);box-shadow:0 24px 60px rgba(0,0,0,.45);display:grid;gap:14px;
+-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);animation:rise .5s var(--out) both}
+form:has(.msg:not(:empty)){animation:rise .5s var(--out) both,shake .42s .12s}
+.icon{width:56px;height:56px;margin:0 auto 2px;border-radius:16px;display:grid;place-items:center;color:var(--rd-accent-ink);
+background:linear-gradient(180deg,rgba(255,255,255,.35),rgba(255,255,255,0) 60%),var(--rd-accent);
+box-shadow:inset 0 1px 0 rgba(255,255,255,.5),0 8px 20px rgba(var(--rd-accent-rgb),.28)}
+h1{font-size:20px;margin:0;text-align:center;letter-spacing:-.01em}
+.sub{margin:-8px 0 4px;text-align:center;color:rgba(var(--rd-text-rgb),.62);font-size:13.5px}
+input{font:inherit;font-size:16px;padding:12px 13px;border-radius:12px;border:1px solid rgba(var(--rd-text-rgb),.16);
+background:rgba(0,0,0,.25);color:inherit;outline:none;transition:border-color .15s var(--ease),box-shadow .15s var(--ease)}
+input::placeholder{color:rgba(var(--rd-text-rgb),.45)}
+input:focus{border-color:var(--rd-accent);box-shadow:0 0 0 3px rgba(var(--rd-accent-rgb),.2)}
+button{font:inherit;padding:12px;min-height:46px;border-radius:12px;border:0;background:var(--rd-accent);color:var(--rd-accent-ink);font-weight:650;cursor:pointer;
+box-shadow:inset 0 1px 0 rgba(255,255,255,.22),0 4px 14px rgba(var(--rd-accent-rgb),.25);
+transition:transform .12s var(--ease),filter .15s var(--ease),opacity .15s var(--ease);-webkit-tap-highlight-color:transparent}
+button:active{transform:scale(.97);filter:brightness(.92)}
+button:focus-visible{outline:2px solid var(--rd-accent);outline-offset:3px}
+button:disabled{opacity:.75;cursor:default;transform:none}
+button.busy::before{content:"";display:inline-block;width:14px;height:14px;margin:0 8px -2px 0;border-radius:50%;
+border:2px solid rgba(0,0,0,.25);border-top-color:var(--rd-accent-ink);animation:spin .8s linear infinite}
+@media (hover:hover) and (pointer:fine){button:hover{filter:brightness(1.08)}}
+.msg{color:var(--rd-danger);font-size:13px;text-align:center;margin:-4px 0}
+.msg:empty{display:none}
+@keyframes rise{from{opacity:0;transform:translateY(12px) scale(.98)}}
+@keyframes shake{20%{transform:translateX(-7px)}40%{transform:translateX(6px)}60%{transform:translateX(-4px)}80%{transform:translateX(2px)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){*,*::before{animation-duration:1ms!important;animation-iteration-count:1!important;transition-duration:1ms!important}}
 </style></head><body>
 <form method="post" action="/login" autocomplete="on">
+<div class="icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9"
+ stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="4" width="19" height="13" rx="2.5"/><path d="M8.5 21h7M12 17v4"/>
+<path d="M10.2 7.6l4.6 2.9-2 .5 1.1 2-1 .5-1.1-2-1.5 1.3z" fill="currentColor" stroke-width="1"/></svg></div>
 <h1>Remote desktop</h1>
+<p class="sub">Enter your password to see your desktop</p>
 <input type="password" name="password" placeholder="Password" autofocus required
  autocomplete="current-password" aria-label="Password">
-<div class="msg">%MSG%</div>
+<div class="msg" role="alert">%MSG%</div>
 <button type="submit">Connect</button>
-</form></body></html>"""
+</form>
+<script>
+(() => {
+  const f = document.querySelector('form'), b = f.querySelector('button');
+  f.addEventListener('submit', () => { b.disabled = true; b.classList.add('busy'); b.textContent = 'Connecting\u2026'; });
+  addEventListener('pageshow', () => { b.disabled = false; b.classList.remove('busy'); b.textContent = 'Connect'; });
+})();
+</script></body></html>"""
 
 
 def login_page(msg="", status=200):

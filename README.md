@@ -28,7 +28,8 @@ This project puts a small, password-protected web server in front of [wayvnc](ht
 - **Clipboard both ways.** "Send and paste" puts your text on the desktop's clipboard and pastes it with Super+V (Omarchy's paste for every app, terminals included). Ctrl+Shift+V and Ctrl+V are one tap away in the menu for other desktops.
 - **Private by default:** it listens on 127.0.0.1 only. Reach it from your own devices with Tailscale (`remote-desktop-publish private`), or make the login page public on purpose (`remote-desktop-publish public`).
 - **A careful login:** scrypt-hashed password, 15-minute lockout after 5 wrong tries, 12-hour sessions.
-- **Theme colours** follow your Omarchy theme when there is one.
+- **Theme colours** follow your Omarchy theme when there is one, on every screen: the sign-in page, the menu, and the connecting and disconnected screens (noVNC's own grey bars and logo are restyled).
+- **Smooth, quiet motion:** the menu slides in and its sections ease open, switches and buttons respond to a press, and drawn icons look the same on every phone. All of it turns off when the system's Reduce Motion setting is on.
 - **Tested:** an end-to-end suite drives the client in headless Chromium against a fake VNC server, so it never touches your desktop.
 
 ## Requirements
@@ -82,7 +83,7 @@ phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:60
 - `start-wayvnc` starts wayvnc with the generated keyboard layout, or plain US if the layout can't be checked or compiled.
 - `keymap/make-keymap.py` builds and checks that layout (Hyprland only).
 - `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If you have your own at `~/.config/show-all-windows/shell.qml`, that one is used.
-- `client/` is the browser client: noVNC's modules with a phone-first interface layered on top.
+- `client/` is the browser client: noVNC's modules with a phone-first interface layered on top. noVNC styles every button, select and slider on the page (a minimum width of 8em, a grey overlay, a 125 px clipped slider); `client/rd.css` undoes that for the client's own controls at the same specificity, so its class rules decide.
 - The bridge starts at boot, before your desktop session exists, so it reads the session's variables (`WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`) from the systemd user manager whenever it talks to the desktop.
 
 ## Security notes

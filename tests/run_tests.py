@@ -408,7 +408,7 @@ async def keyboard_bar_tests(cdp):
     async def bar_btn(label):
         return await cdp.js(f"""(() => {{
           const bar = document.getElementById('rd-keys');
-          const b = [...bar.querySelectorAll('button')].find(x => x.textContent.trim() === {label!r});
+          const b = [...bar.querySelectorAll('button')].find(x => x.textContent.trim() === {label!r} || x.getAttribute('aria-label') === {label!r});
           if (!b) return null;
           b.scrollIntoView({{ inline: 'center', behavior: 'instant' }});
           const r = b.getBoundingClientRect();
@@ -458,7 +458,7 @@ async def keyboard_bar_tests(cdp):
     shift_off = await cdp.js("__rd.sticky.Shift === 0")
     check("keys bar: double touch-tap locks Shift, next tap clears it", shift_locked and shift_off, f"locked={shift_locked} off={shift_off}")
     # 5) Touch-tap arrow button on the bar
-    p_right = await bar_btn("→")
+    p_right = await bar_btn("Right arrow")
     m = len(log_lines())
     await cdp.tap([p_right], hold=0.05)
     await settle()
@@ -1665,6 +1665,135 @@ async def privacy_tests(cdp):
     await cdp.js("__rd.closePanel(); true")
 
 
+async def polish_tests(cdp):
+    """12/8 polish pass: noVNC's control styles no longer leak into ours, layout fixes, drawn icons,
+    toasts that wrap and stay clear of noVNC's status line, the restyled disconnected screen, motion."""
+    async def wait_for(expr, want=True, tries=60):
+        for _ in range(tries):
+            await asyncio.sleep(0.2)
+            try:
+                if await cdp.js(expr) == want:
+                    return True
+            except RuntimeError:
+                pass
+        return False
+    await cdp.call("Emulation.setUserAgentOverride", userAgent=IPHONE_UA, platform="iPhone")
+    await cdp.call("Emulation.setDeviceMetricsOverride", width=390, height=844, deviceScaleFactor=3, mobile=True)
+    await cdp.call("Emulation.setTouchEmulationEnabled", enabled=True, maxTouchPoints=5)
+    if not await wait_for("__rd.connected()"):
+        await cdp.js("__rd.UI.connect(); true")
+    check("polish: connected before the test", await wait_for("__rd.connected()"))
+    check("polish: the tab is named after the computer, not 'noVNC'", await cdp.js("document.title") == "127 · Remote desktop",
+          await cdp.js("document.title"))
+    check("polish: the status dot stops pulsing once connected", await cdp.js(
+        "(() => { const d = document.querySelector('#rd-panel .rd-dot'); return d.classList.contains('ok') && !d.classList.contains('busy'); })()"))
+
+    # 1. noVNC's button and slider styles are undone for ours
+    await cdp.js("__rd.openPanel(); document.querySelectorAll('#rd-panel details').forEach(d => d.open = true); true")
+    await settle(0.5)
+    r = await cdp.js("""(() => {
+      const p = document.getElementById('rd-panel').getBoundingClientRect();
+      const x = document.querySelector('#rd-panel header .rd-icon-btn');
+      const xr = x.getBoundingClientRect(), b = getComputedStyle(document.querySelector('#rd-panel .rd-btn'));
+      return {xw: Math.round(xr.width), gap: Math.round(p.right - xr.right), svg: !!x.querySelector('svg'), text: x.textContent,
+              minw: b.minWidth, bgimg: b.backgroundImage}; })()""")
+    check("polish: the menu's close button is a 40 px circle near the corner (was 208 px wide)",
+          r["xw"] <= 44 and r["gap"] <= 30 and r["svg"] and r["text"] == "", str(r))
+    check("polish: menu buttons have no noVNC minimum width or grey overlay", r["minw"] == "0px" and r["bgimg"] == "none", str(r))
+    await cdp.js("__rd.zoomTo(2); true")
+    await settle(0.4)
+    r = await cdp.js("""(() => {
+      const z = document.querySelector('#rd-panel .rd-zoomrow .rd-range'), v = document.querySelector('#rd-panel input[aria-label=Volume]');
+      const row = z.closest('.rd-zoomrow').getBoundingClientRect(), zs = getComputedStyle(z);
+      return {zw: Math.round(z.getBoundingClientRect().width), row: Math.round(row.width), vw: v ? Math.round(v.getBoundingClientRect().width) : -1,
+              clip: zs.clipPath, fill: zs.getPropertyValue('--fill').trim(),
+              want: (z.value - z.min) / (z.max - z.min) * 100}; })()""")
+    check("polish: the zoom slider fills its row (noVNC fixed it at 125 px)", r["zw"] >= r["row"] - 70 and r["zw"] > 160, str(r))
+    check("polish: the volume slider is wider than noVNC's 125 px", r["vw"] > 140, str(r))
+    check("polish: sliders are not clipped and fill up to the knob",
+          r["clip"] == "none" and r["fill"].endswith("%") and abs(float(r["fill"][:-1]) - r["want"]) < 0.5 and r["want"] > 0, str(r))
+    await cdp.js("__rd.setZoom(1); true")
+
+    # 2. the workspace buttons sit right under their label (a 140 px gap opened above the second row)
+    r = await cdp.js("""[...document.querySelectorAll('#rd-panel .rd-wsrow')].map(w => {
+      const l = w.querySelector('.rd-row-label').getBoundingClientRect(), g = w.querySelector('.rd-ws').getBoundingClientRect();
+      return [Math.round(l.height), Math.round(g.top - l.bottom)]; })""")
+    check("polish: workspace rows have no gap under their label", len(r) == 2 and all(h < 50 and gap < 16 for h, gap in r), str(r))
+
+    # 3. drawn icons instead of text symbols
+    r = await cdp.js("""(() => {
+      const files = document.querySelectorAll('#rd-panel .rd-file');
+      return {sumChevron: getComputedStyle(document.querySelector('#rd-panel summary'), '::after').content,
+              files: files.length, fileIcons: document.querySelectorAll('#rd-panel .rd-file .ico svg').length,
+              chev: !!document.querySelector('#rd-handle .chev svg')}; })()""")
+    check("polish: section chevrons, file icons and the edge tab are drawn",
+          r["sumChevron"] in ('""', "''") and r["chev"] and r["fileIcons"] == r["files"], str(r))
+
+    # 4. Esc closes the key mappings dialog first and leaves the menu open
+    await cdp.js("[...document.querySelectorAll('#rd-panel button')].find(b => b.textContent === 'Key mappings…').click(); true")
+    await settle(0.3)
+    opened = await cdp.js("document.getElementById('rd-dialog').classList.contains('on')")
+    sel = await cdp.js("getComputedStyle(document.querySelector('#rd-dialog select')).minWidth")
+    await cdp.call("Input.dispatchKeyEvent", type="rawKeyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    await cdp.call("Input.dispatchKeyEvent", type="keyUp", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    await settle(0.3)
+    st = await cdp.js("[document.getElementById('rd-dialog').classList.contains('on'), document.getElementById('rd-panel').classList.contains('on')]")
+    check("polish: Esc closes the key mappings dialog and leaves the menu open", opened and st == [False, True], f"opened={opened} {st}")
+    check("polish: the dialog's menus have their own width, not noVNC's 8em", sel == "130px", sel)
+
+    # 5. the section opens with an animation, and "reduce motion" turns motion off
+    help_sec = "[...document.querySelectorAll('#rd-panel details')].find(x => x.querySelector('summary').textContent === 'Help')"
+    counts = []
+    for _ in range(2):                       # every time, not just the first (a CSS animation only ran once)
+        await cdp.js(help_sec + ".open = false; true")
+        await settle(0.15)
+        await cdp.js(help_sec + ".open = true; true")
+        await settle(0.06)
+        counts.append(await cdp.js(help_sec + ".querySelector('.rd-section-body').getAnimations().length"))
+    check("polish: a section's contents ease in every time it opens", all(c >= 1 for c in counts), str(counts))
+    await cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": "reduce"}])
+    await settle(0.2)
+    dur = await cdp.js("getComputedStyle(document.getElementById('rd-panel')).transitionDuration")
+    await cdp.call("Emulation.setEmulatedMedia", features=[{"name": "prefers-reduced-motion", "value": ""}])
+    check("polish: with Reduce Motion on, the menu doesn't slide", dur in ("0.001s", "1e-03s"), dur)
+    await cdp.js("__rd.closePanel(); true")
+    await settle(0.4)
+
+    # 6. toasts: up to three lines in portrait, and below noVNC's status line when it shows
+    await cdp.js("__rd.toast('Privacy screen off. The computer is locked: type your password to unlock.', 4000); true")
+    await settle(0.45)
+    r = await cdp.js("""(() => { const s = document.querySelector('#rd-toast span');
+      return {lines: Math.round(s.getBoundingClientRect().height / parseFloat(getComputedStyle(s).lineHeight)), cut: s.scrollHeight > s.clientHeight + 1}; })()""")
+    check("polish: a long toast wraps instead of being cut off in portrait", r["lines"] >= 2 and not r["cut"], str(r))
+    await cdp.js("__rd.UI.showStatus('Status line test', 'normal', 3000); __rd.toast('After the status', 3000); true")
+    await settle(0.6)
+    r = await cdp.js("""(() => { const s = document.getElementById('noVNC_status').getBoundingClientRect(), t = document.getElementById('rd-toast').getBoundingClientRect();
+      return {sb: Math.round(s.bottom), tt: Math.round(t.top), sw: Math.round(s.width), vw: innerWidth}; })()""")
+    check("polish: noVNC's status line is a small card, and toasts sit below it", r["tt"] >= r["sb"] and r["sw"] < r["vw"] - 20, str(r))
+    await cdp.js("__rd.UI.hideStatus(); true")
+
+    # 7a. the sign-in page: icon, no empty gap for the message, a "Connecting…" state
+    async with aiohttp.ClientSession() as s:
+        page = await (await s.get(BASE + "/login")).text()
+    check("polish: sign-in page has its icon, hides the empty message and shows Connecting… while signing in",
+          'class="icon"' in page and ".msg:empty{display:none}" in page and "Connecting" in page and "prefers-reduced-motion" in page)
+
+    # 7. the disconnected screen is ours: no noVNC logo, an explanation, a Connect button in the theme
+    await cdp.js("__rd.UI.disconnect(); true")
+    shown = await wait_for("document.getElementById('noVNC_connect_dlg').classList.contains('noVNC_open')")
+    await settle(0.6)
+    r = await cdp.js("""(() => { const d = document.getElementById('noVNC_connect_dlg');
+      const probe = document.createElement('div'); probe.style.color = 'var(--rd-accent)'; document.body.append(probe);
+      const accent = getComputedStyle(probe).color; probe.remove();
+      return {logo: getComputedStyle(d.querySelector('.noVNC_logo')).display, title: (d.querySelector('h2') || {}).textContent,
+              btn: getComputedStyle(document.getElementById('noVNC_connect_button')).backgroundColor, accent}; })()""")
+    check("polish: the disconnected screen explains itself, without noVNC's logo",
+          shown and r["logo"] == "none" and r["title"] == "Disconnected" and r["btn"] == r["accent"], str(r))
+    await cdp.js("document.getElementById('noVNC_connect_button').click(); true")
+    check("polish: Connect on that screen connects again", await wait_for("__rd.connected()"))
+    await settle(0.8)
+
+
 async def session_cookies(cdp):
     r = await cdp.call("Network.getCookies", urls=[BASE])
     return {c["name"]: c["value"] for c in r.get("cookies", [])}
@@ -1682,13 +1811,20 @@ async def main():
             await cdp.call("Runtime.enable")
             await cdp.call("Page.enable")
             await cdp.call("Network.enable")
+            # Headless Chromium acknowledges a touch only after it draws a frame, and draws none while
+            # nothing on the page moves. Until 12/8 noVNC's hidden spinner kept spinning forever, which
+            # kept frames coming by accident; the client now stops it while hidden (no wasted work on a
+            # phone), so the tests keep a frame loop of their own on every page they load.
+            await cdp.call("Page.addScriptToEvaluateOnNewDocument",
+                           source="(function tick() { requestAnimationFrame(tick); })();")
             # RD_ONLY=ios_keyboard_tests,tab_tests runs just those groups (after the phone login)
             only = [s for s in os.environ.get("RD_ONLY", "").split(",") if s]
             try:
                 await phone_tests(cdp)
                 for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
-                              file_tests, audio_tests, cursor_tests, privacy_tests, background_pause_tests):
+                              file_tests, audio_tests, cursor_tests, privacy_tests, background_pause_tests,
+                              polish_tests):
                     if not only or group.__name__ in only:
                         await cdp.call("Page.bringToFront")
                         await group(cdp)

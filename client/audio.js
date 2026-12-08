@@ -42,6 +42,7 @@ export function init(rd) {
     volume.className = 'rd-range';
     volume.setAttribute('aria-label', 'Volume');
     volume.addEventListener('input', () => { rd.settings.set('volume', +volume.value); if (gain) gain.gain.value = +volume.value; });
+    if (rd.ui.fillRange) rd.ui.fillRange(volume);
     statusEl = document.createElement('small');
     statusEl.className = 'rd-hint';
     slot.append(

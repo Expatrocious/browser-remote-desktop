@@ -17,9 +17,37 @@
   --rd-font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --rd-handle-h: 152px;      /* edge tab touch height (ui.js centres it with this) */
   --rd-handle-reach: 48px;   /* edge tab touch width from the pill inwards; the safe-area strip outside it is added */
+  --rd-ease: cubic-bezier(0.2, 0, 0, 1);         /* quick start, soft landing: hovers, fades */
+  --rd-out: cubic-bezier(0.22, 1, 0.36, 1);      /* panels and sheets sliding in */
+  --rd-spring: cubic-bezier(0.3, 1.35, 0.5, 1);  /* a small overshoot: switches, toasts */
+  --rd-hover: rgba(255, 255, 255, 0.07);
+  --rd-select-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-opacity='.65' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9.5l6 6 6-6'/%3E%3C/svg%3E");
+  --rd-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 6l6 6-6 6'/%3E%3C/svg%3E");
+  --rd-press: rgba(255, 255, 255, 0.13);
 }
 
 html, body { overscroll-behavior: none; }
+
+/* ---------- noVNC's own control styles, undone for ours ----------
+   noVNC styles every button, select and slider on the page: a minimum width of 8em (the menu's
+   close button was 208 px wide, so its × sat far from the corner), a grey overlay on hover and
+   press, black bold text, a light blue focus ring, and sliders fixed at 125 px with a clip path
+   and a blue fill. These rules match noVNC's weight and come later, so they win over it, while
+   the class rules further down still decide how each of our controls looks. */
+:where(#rd-panel, #rd-dialog, #rd-toast, #rd-keys, #rd-zoombar, #rd-arrows, #rd-ov-close, #noVNC_connect_dlg, #noVNC_transition) button,
+:where(#rd-panel, #rd-dialog, #rd-toast, #rd-keys, #rd-zoombar, #rd-arrows, #rd-ov-close, #noVNC_connect_dlg, #noVNC_transition) select,
+:where(#noVNC_transition) input[type=button] {
+  min-width: 0; background-image: none; font-weight: inherit; -webkit-tap-highlight-color: transparent;
+}
+:where(#rd-panel, #rd-dialog, #rd-toast, #rd-keys, #rd-zoombar, #rd-arrows, #noVNC_connect_dlg, #noVNC_transition) button:focus-visible,
+:where(#rd-panel, #rd-dialog, #noVNC_transition) input:focus-visible,
+:where(#rd-panel, #rd-dialog) select:focus-visible,
+:where(#rd-panel, #rd-dialog) textarea:focus-visible,
+:where(#rd-panel) summary:focus-visible,
+#rd-handle:focus-visible {
+  outline: 2px solid var(--rd-accent); outline-offset: 2px;
+}
+.rd-ico { display: block; flex: none; pointer-events: none; }
 body { background: var(--rd-page); }
 #noVNC_container { background-color: var(--rd-page); }
 
@@ -62,31 +90,37 @@ body { background: var(--rd-page); }
   width: calc(var(--rd-handle-reach) + env(safe-area-inset-right, 0px)); min-width: 0; height: var(--rd-handle-h);
   box-sizing: border-box; padding: 0; margin: 0; border: 0; background: transparent; cursor: pointer;
   touch-action: none; -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
-  transition: transform .2s, opacity .2s; }
+  transition: transform .28s var(--rd-out), opacity .2s var(--rd-ease); }
 #rd-handle .grip { position: absolute; right: env(safe-area-inset-right, 0px); top: calc(50% - 42px); height: 84px; width: 12px;
   border-radius: 6px 0 0 6px; background: rgba(var(--rd-accent-rgb), 0.85); box-shadow: 0 0 0 1px rgba(0,0,0,.28), -2px 0 10px rgba(0,0,0,.3);
-  transition: width .18s ease-out, background .18s; }
-#rd-handle .chev { position: absolute; right: calc(env(safe-area-inset-right, 0px) + 2px); top: 50%; transform: translateY(-50%); font: 700 15px/1 var(--rd-font);
-  color: var(--rd-accent-ink); opacity: 0.8; transition: opacity .18s, right .18s; pointer-events: none; }
+  transition: width .22s var(--rd-spring), background-color .18s var(--rd-ease); }
+#rd-handle .chev { position: absolute; right: calc(env(safe-area-inset-right, 0px) + 0.5px); top: 50%; transform: translateY(-50%);
+  display: grid; place-items: center; width: 11px; height: 16px;
+  color: var(--rd-accent-ink); opacity: 0.8; transition: opacity .18s var(--rd-ease), right .18s var(--rd-ease); pointer-events: none; }
 #rd-handle.peek .grip, #rd-handle:hover .grip, #rd-handle:focus-visible .grip, #rd-handle.press .grip { width: 20px; background: rgba(var(--rd-accent-rgb), 1); }
-#rd-handle.peek .chev, #rd-handle:hover .chev, #rd-handle:focus-visible .chev, #rd-handle.press .chev { opacity: 1; right: calc(env(safe-area-inset-right, 0px) + 5px); }
+#rd-handle.peek .chev, #rd-handle:hover .chev, #rd-handle:focus-visible .chev, #rd-handle.press .chev { opacity: 1; right: calc(env(safe-area-inset-right, 0px) + 4.5px); }
+#rd-handle.press .grip { width: 22px; }
 #rd-handle:not(.ready) { opacity: 0.4; }
 #rd-handle.hidden { transform: translateX(110%); }
+#rd-handle:focus-visible { outline-offset: -4px; border-radius: 10px; }
 
 /* ---------- zoom bar + overview map (while zoomed in) ---------- */
 #rd-zoombar { position: fixed; left: calc(10px + env(safe-area-inset-left, 0px)); bottom: calc(10px + env(safe-area-inset-bottom, 0px)); z-index: 18;
   display: none; align-items: center; gap: 2px; padding: 3px; border-radius: 12px; background: var(--rd-bg); border: 1px solid var(--rd-line);
-  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); transition: opacity .3s; font: 13px/1 var(--rd-font); }
-#rd-zoombar.on { display: flex; }
+  -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px); transition: opacity .3s var(--rd-ease); font: 13px/1 var(--rd-font);
+  box-shadow: 0 6px 18px rgba(0,0,0,.3); }
+#rd-zoombar.on { display: flex; animation: rd-rise .26s var(--rd-out); }
 #rd-zoombar.dim { opacity: 0.35; }
-#rd-zoombar button { min-width: 34px; height: 32px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent; color: var(--rd-text); font: 600 16px/1 var(--rd-font); }
+#rd-zoombar button { display: grid; place-items: center; min-width: 34px; height: 32px; padding: 0 8px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--rd-text); font: 600 16px/1 var(--rd-font); transition: background-color .15s var(--rd-ease), color .15s var(--rd-ease), transform .12s var(--rd-ease); }
 #rd-zoombar button.pct { min-width: 54px; font: 600 13px/1 var(--rd-font); font-variant-numeric: tabular-nums; }
+#rd-zoombar button.map { color: var(--rd-muted); }
 #rd-zoombar button.map.active { color: var(--rd-accent); }
-#rd-zoombar button:active { background: rgba(255,255,255,.12); }
+#rd-zoombar button:active { background: var(--rd-press); transform: scale(.92); }
 #rd-minimap { position: fixed; left: calc(10px + env(safe-area-inset-left, 0px)); bottom: calc(52px + env(safe-area-inset-bottom, 0px)); z-index: 18;
   display: none; border-radius: 8px; overflow: hidden; border: 1px solid var(--rd-line); background: var(--rd-page);
-  box-shadow: 0 6px 18px rgba(0,0,0,.4); touch-action: none; transition: opacity .3s; cursor: crosshair; }
-#rd-minimap.on { display: block; }
+  box-shadow: 0 6px 18px rgba(0,0,0,.4); touch-action: none; transition: opacity .3s var(--rd-ease); cursor: crosshair; }
+#rd-minimap.on { display: block; animation: rd-rise .26s var(--rd-out); }
 #rd-minimap.gone { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .3s, visibility 0s .3s; }
 #rd-minimap canvas { display: block; }
 #rd-minimap .box { position: absolute; border: 2px solid var(--rd-accent); border-radius: 3px; background: rgba(var(--rd-accent-rgb), 0.18);
@@ -100,9 +134,11 @@ body { background: var(--rd-page); }
   color: var(--rd-text); font: 14px/1.25 var(--rd-font); border: 1px solid var(--rd-line); border-radius: var(--rd-radius);
   background: linear-gradient(180deg, rgba(255,255,255,.11), rgba(255,255,255,.035));
   box-shadow: inset 0 1px 0 rgba(255,255,255,.16), 0 6px 16px rgba(0,0,0,.22);
-  -webkit-tap-highlight-color: transparent; transition: transform .12s ease-out, background .12s; }
+  -webkit-tap-highlight-color: transparent; transition: transform .14s var(--rd-ease), background-color .15s var(--rd-ease), border-color .15s var(--rd-ease); }
 .rd-quick[hidden] { display: none; }
 .rd-quick:active { transform: scale(.98); background: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.07)); }
+.rd-quick-icon { transition: transform .3s var(--rd-spring), background-color .2s var(--rd-ease); }
+.rd-quick:active .rd-quick-icon { transform: scale(.92); }
 .rd-quick-icon { flex: none; display: grid; place-items: center; width: 42px; height: 42px; border-radius: 11px; color: var(--rd-accent-ink);
   background: linear-gradient(180deg, rgba(255,255,255,.42), rgba(255,255,255,0) 58%), var(--rd-accent);
   box-shadow: inset 0 1px 0 rgba(255,255,255,.6), inset 0 -2px 3px rgba(0,0,0,.16), 0 2px 7px rgba(0,0,0,.32); }
@@ -121,67 +157,104 @@ body { background: var(--rd-page); }
 #rd-ov-close:active { transform: translateX(-50%) scale(.96); }
 
 /* ---------- side panel ---------- */
-#rd-scrim { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.25); opacity: 0; pointer-events: none; transition: opacity .18s; }
+#rd-scrim { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.3); opacity: 0; pointer-events: none; transition: opacity .24s var(--rd-ease); }
 #rd-scrim.on { opacity: 1; pointer-events: auto; }
 #rd-panel { position: fixed; top: 0; right: 0; bottom: 0; z-index: 31; width: min(370px, 92vw);
   display: flex; flex-direction: column; color: var(--rd-text); font: 14px/1.4 var(--rd-font);
   background: var(--rd-bg); border-left: 1px solid var(--rd-line);
   -webkit-backdrop-filter: blur(18px) saturate(1.2); backdrop-filter: blur(18px) saturate(1.2);
-  transform: translateX(105%); transition: transform .2s ease-out; box-shadow: -12px 0 32px rgba(0,0,0,.35);
+  transform: translateX(105%); transition: transform .3s var(--rd-out); box-shadow: -12px 0 32px rgba(0,0,0,.35);
   padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); padding-right: env(safe-area-inset-right, 0px); }
 #rd-panel.on { transform: none; }
+/* the panel's contents settle in just after it slides */
+#rd-panel.on .rd-body > *, #rd-panel.on footer { animation: rd-settle .34s var(--rd-out) backwards; }
+#rd-panel.on .rd-body > :nth-child(2) { animation-delay: 20ms; }
+#rd-panel.on .rd-body > :nth-child(3) { animation-delay: 40ms; }
+#rd-panel.on .rd-body > :nth-child(4) { animation-delay: 60ms; }
+#rd-panel.on .rd-body > :nth-child(n+5), #rd-panel.on footer { animation-delay: 80ms; }
 #rd-panel header { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 10px 18px; border-bottom: 1px solid var(--rd-line); }
 .rd-title { display: flex; flex-direction: column; gap: 2px; }
 .rd-title strong { font-size: 17px; }
 .rd-status { display: flex; align-items: center; gap: 6px; color: var(--rd-muted); font-size: 12px; }
-.rd-dot { width: 8px; height: 8px; border-radius: 50%; background: #c98b6b; }
-.rd-dot.ok { background: var(--rd-accent); }
-.rd-icon-btn { width: 40px; height: 40px; border: 0; border-radius: 20px; background: transparent; color: var(--rd-text); font-size: 26px; line-height: 1; }
-.rd-icon-btn:active { background: rgba(255,255,255,.08); }
+.rd-dot { width: 8px; height: 8px; border-radius: 50%; background: #c98b6b; transition: background-color .3s var(--rd-ease); }
+.rd-dot.ok { background: var(--rd-accent); box-shadow: 0 0 0 3px rgba(var(--rd-accent-rgb), .18); }
+.rd-dot.busy { animation: rd-pulse 1.2s ease-in-out infinite; }
+.rd-icon-btn { display: grid; place-items: center; flex: none; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 20px; background: transparent; color: var(--rd-text);
+  transition: background-color .15s var(--rd-ease), transform .12s var(--rd-ease), color .15s var(--rd-ease); }
+.rd-icon-btn:active { background: var(--rd-press); transform: scale(.9); }
 .rd-body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 4px 0 12px; overscroll-behavior: contain; }
 .rd-section { border-bottom: 1px solid var(--rd-line); }
-.rd-section summary { list-style: none; cursor: pointer; padding: 14px 18px; font-weight: 600; letter-spacing: .01em; display: flex; justify-content: space-between; }
+.rd-section summary { list-style: none; cursor: pointer; padding: 14px 18px; font-weight: 600; letter-spacing: .01em; display: flex; justify-content: space-between; align-items: center;
+  -webkit-tap-highlight-color: transparent; transition: background-color .15s var(--rd-ease); }
 .rd-section summary::-webkit-details-marker { display: none; }
-.rd-section summary::after { content: "\203A"; color: var(--rd-muted); transition: transform .15s; font-size: 18px; line-height: 1; }
-.rd-section[open] summary::after { transform: rotate(90deg); }
+/* a drawn chevron (a text "›" sat on the baseline and differed per font) that turns as the section opens */
+.rd-section summary::after { content: ""; flex: none; width: 16px; height: 16px; background-color: var(--rd-muted);
+  -webkit-mask: var(--rd-chevron) center / contain no-repeat; mask: var(--rd-chevron) center / contain no-repeat;
+  transition: transform .26s var(--rd-out), background-color .15s var(--rd-ease); }
+.rd-section summary:active { background: rgba(255,255,255,.04); }
+.rd-section[open] summary::after { transform: rotate(90deg); background-color: var(--rd-text); }
 .rd-section-body { padding: 0 18px 14px; display: flex; flex-direction: column; gap: 12px; }
 .rd-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .rd-row-label { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 140px; }
 .rd-row-label small, .rd-hint { color: var(--rd-muted); font-size: 12px; line-height: 1.35; }
 .rd-note { color: var(--rd-muted); font-size: 13px; }
+p.rd-note { margin: 0; line-height: 1.4; }
 .rd-label { color: var(--rd-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; margin-top: 2px; }
 .rd-btns { display: flex; gap: 8px; flex-wrap: wrap; }
 .rd-btns.end { justify-content: flex-end; }
 .rd-btn { font: 500 13px/1 var(--rd-font); color: var(--rd-text); background: rgba(255,255,255,.06); border: 1px solid var(--rd-line);
-  border-radius: 10px; padding: 10px 12px; min-height: 38px; }
-.rd-btn:active { background: rgba(255,255,255,.12); }
-.rd-btn.primary { background: var(--rd-accent); color: var(--rd-accent-ink); border-color: transparent; font-weight: 600; }
-.rd-btn.danger { color: var(--rd-danger); border-color: rgba(229,139,139,.4); }
+  border-radius: 10px; padding: 10px 12px; min-height: 38px; cursor: pointer;
+  transition: background-color .15s var(--rd-ease), border-color .15s var(--rd-ease), color .15s var(--rd-ease), transform .12s var(--rd-ease), filter .15s var(--rd-ease); }
+.rd-btn:active { background: var(--rd-press); transform: scale(.97); }
+.rd-btn.primary { background: var(--rd-accent); color: var(--rd-accent-ink); border-color: transparent; font-weight: 600;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 3px 10px rgba(var(--rd-accent-rgb), .22); }
+.rd-btn.primary:active { background: var(--rd-accent); filter: brightness(.92); }
+.rd-btn.danger { color: var(--rd-danger); border-color: color-mix(in srgb, var(--rd-danger) 45%, transparent); }
+.rd-btn.danger:active { background: color-mix(in srgb, var(--rd-danger) 16%, transparent); }
+.rd-btn:disabled { opacity: .45; transform: none; cursor: default; }
 .rd-inline { display: inline; margin: 0; }
 .rd-seg { display: inline-flex; border: 1px solid var(--rd-line); border-radius: 10px; overflow: hidden; }
-.rd-seg button { font: 500 13px/1 var(--rd-font); color: var(--rd-text); background: transparent; border: 0; padding: 10px 12px; min-height: 38px; }
+.rd-seg button { font: 500 13px/1 var(--rd-font); color: var(--rd-text); background: transparent; border: 0; padding: 10px 12px; min-height: 38px; cursor: pointer;
+  transition: background-color .2s var(--rd-ease), color .2s var(--rd-ease); }
+.rd-seg button:active { background: var(--rd-press); }
 .rd-seg button + button { border-left: 1px solid var(--rd-line); }
-.rd-seg button.on { background: var(--rd-accent); color: var(--rd-accent-ink); font-weight: 600; }
+.rd-seg button.on, .rd-seg button.on:active { background: var(--rd-accent); color: var(--rd-accent-ink); font-weight: 600; }
 .rd-switch { position: relative; display: inline-block; width: 46px; height: 28px; flex: none; }
 .rd-switch input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
-.rd-switch-ui { position: absolute; inset: 0; border-radius: 14px; background: rgba(255,255,255,.14); transition: background .15s; pointer-events: none; }
-.rd-switch-ui::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #f2fbf7; transition: transform .15s; }
+.rd-switch-ui { position: absolute; inset: 0; border-radius: 14px; background: rgba(255,255,255,.14); box-shadow: inset 0 0 0 1px rgba(255,255,255,.05);
+  transition: background-color .22s var(--rd-ease); pointer-events: none; }
+.rd-switch-ui::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 11px; background: #f7faf9;
+  box-shadow: 0 1px 3px rgba(0,0,0,.35), 0 0 0 .5px rgba(0,0,0,.08); transition: transform .32s var(--rd-spring), width .2s var(--rd-ease); }
 .rd-switch input:checked + .rd-switch-ui { background: var(--rd-accent); }
 .rd-switch input:checked + .rd-switch-ui::after { transform: translateX(18px); }
+/* held down, the knob stretches towards where it will go, like a phone's switch */
+.rd-switch input:active + .rd-switch-ui::after { width: 27px; }
+.rd-switch input:checked:active + .rd-switch-ui::after { transform: translateX(13px); }
+.rd-switch input:focus-visible + .rd-switch-ui { outline: 2px solid var(--rd-accent); outline-offset: 2px; }
+.rd-switch input:disabled + .rd-switch-ui { opacity: .45; }
 .rd-keygrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .rd-key { text-align: left; color: var(--rd-text); background: rgba(255,255,255,.05); border: 1px solid var(--rd-line); border-radius: 10px; padding: 9px 10px;
-  display: flex; flex-direction: column; gap: 2px; font: 13px/1.25 var(--rd-font); min-height: 48px; }
+  display: flex; flex-direction: column; gap: 2px; font: 13px/1.25 var(--rd-font); min-height: 48px; cursor: pointer;
+  transition: background-color .15s var(--rd-ease), border-color .15s var(--rd-ease), transform .12s var(--rd-ease); }
 .rd-key small { color: var(--rd-muted); font-size: 11px; }
-.rd-key:active { background: rgba(var(--rd-accent-rgb), .22); }
+.rd-key:active { background: rgba(var(--rd-accent-rgb), .22); border-color: rgba(var(--rd-accent-rgb), .5); transform: scale(.97); }
 .rd-key.danger strong { color: var(--rd-danger); }
 .rd-wsrow { display: flex; flex-direction: column; gap: 6px; }
+/* The label is a .rd-row-label, whose flex-basis of 140px is meant for the width beside a switch;
+   in this column it became a 140 px tall gap above the workspace buttons. */
+.rd-wsrow > .rd-row-label { flex: none; }
 .rd-ws { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; }
 .rd-wsbtn { min-height: 44px; min-width: 0; align-items: center; justify-content: center; font: 600 16px/1 var(--rd-font); }
 .rd-text { width: 100%; box-sizing: border-box; resize: vertical; font: 13px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--rd-text);
-  background: rgba(0,0,0,.22); border: 1px solid var(--rd-line); border-radius: 10px; padding: 9px 10px; }
+  background: rgba(0,0,0,.22); border: 1px solid var(--rd-line); border-radius: 10px; padding: 9px 10px;
+  transition: border-color .15s var(--rd-ease), box-shadow .15s var(--rd-ease); }
+.rd-text::placeholder { color: var(--rd-muted); opacity: .8; }
+.rd-text:focus { outline: none; border-color: var(--rd-accent); box-shadow: 0 0 0 3px rgba(var(--rd-accent-rgb), .18); }
 .rd-displays { display: flex; flex-direction: column; gap: 8px; }
 .rd-display { text-align: left; display: flex; flex-direction: column; gap: 2px; color: var(--rd-text); background: rgba(255,255,255,.05);
-  border: 1px solid var(--rd-line); border-radius: 10px; padding: 10px 12px; font: 13px/1.3 var(--rd-font); }
+  border: 1px solid var(--rd-line); border-radius: 10px; padding: 10px 12px; font: 13px/1.3 var(--rd-font); cursor: pointer;
+  transition: background-color .15s var(--rd-ease), border-color .15s var(--rd-ease), transform .12s var(--rd-ease); }
+.rd-display:active { transform: scale(.98); background: var(--rd-press); }
 .rd-display small { color: var(--rd-muted); }
 .rd-display.on { border-color: var(--rd-accent); background: rgba(var(--rd-accent-rgb), .14); }
 .rd-stats { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
@@ -197,15 +270,23 @@ body { background: var(--rd-page); }
 #rd-panel footer form .rd-btn { flex: 1; }
 
 /* ---------- toast ---------- */
-#rd-toast { position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top, 0px)); z-index: 45; max-width: min(92vw, 520px);
-  transform: translate(-50%, -8px); opacity: 0; pointer-events: none; transition: opacity .18s, transform .18s;
+#rd-toast { position: fixed; left: 50%; top: calc(14px + env(safe-area-inset-top, 0px)); z-index: 45; box-sizing: border-box;
+  width: max-content; max-width: min(92vw, 520px);   /* centred with left: 50%, it would otherwise wrap at half the screen */
+  transform: translate(-50%, -10px) scale(.96); opacity: 0; pointer-events: none;
+  transition: opacity .18s var(--rd-ease), transform .2s var(--rd-ease), top .25s var(--rd-out);
   display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--rd-line);
   background: var(--rd-bg); color: var(--rd-text); font: 14px/1.35 var(--rd-font);
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: 0 8px 24px rgba(0,0,0,.35); }
-#rd-toast.on { opacity: 1; transform: translate(-50%, 0); }
+#rd-toast.on { opacity: 1; transform: translate(-50%, 0) scale(1); transition: opacity .2s var(--rd-ease), transform .36s var(--rd-spring), top .25s var(--rd-out); }
 #rd-toast.interactive { pointer-events: auto; }
-#rd-toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#rd-toast button { flex: none; font: 600 13px/1 var(--rd-font); color: var(--rd-accent-ink); background: var(--rd-accent); border: 0; border-radius: 8px; padding: 8px 10px; }
+/* Up to three lines: on one line, a phone in portrait cut longer messages short ("Privacy screen
+   off. The computer is locked: type your passw…"). */
+#rd-toast span { overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
+#rd-toast button { flex: none; font: 600 13px/1 var(--rd-font); color: var(--rd-accent-ink); background: var(--rd-accent); border: 0; border-radius: 8px; padding: 8px 10px;
+  cursor: pointer; transition: transform .12s var(--rd-ease), filter .15s var(--rd-ease); }
+#rd-toast button:active { transform: scale(.95); filter: brightness(.92); }
+/* noVNC's own status line ("Connected", "Disconnected", errors) sits at the top too: go below it */
+body:has(#noVNC_status.noVNC_open) #rd-toast { top: calc(64px + env(safe-area-inset-top, 0px)); }
 
 /* ---------- extra keys bar (above the phone keyboard) ---------- */
 #rd-keys { position: fixed; left: 0; right: 0; bottom: 0; z-index: 25; display: none; gap: 6px; overflow-x: auto;
@@ -213,13 +294,15 @@ body { background: var(--rd-page); }
   background: var(--rd-bg); border-top: 1px solid var(--rd-line);
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); scrollbar-width: none;
   touch-action: pan-x; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-#rd-keys.on { display: flex; }
+#rd-keys.on { display: flex; animation: rd-fade .2s var(--rd-ease); }   /* fade only: its transform lifts it above the phone keyboard */
 /* above the phone keyboard: no home-indicator padding (it made the bar look taller) */
 #rd-keys.lifted { padding-bottom: 6px; }
 #rd-keys button { flex: none; box-sizing: border-box; margin: 0; min-width: 44px; height: 38px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--rd-line);
   background: rgba(255,255,255,.07); color: var(--rd-text); font: 500 14px/1 var(--rd-font);
+  display: inline-flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: background-color .14s var(--rd-ease), border-color .14s var(--rd-ease), color .14s var(--rd-ease), transform .1s var(--rd-ease);
   touch-action: pan-x; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-#rd-keys button.pressed, #rd-keys button:active { background: rgba(var(--rd-accent-rgb), .28); border-color: var(--rd-accent); }
+#rd-keys button.pressed, #rd-keys button:active { background: rgba(var(--rd-accent-rgb), .28); border-color: var(--rd-accent); transform: scale(.94); }
 #rd-keys button.on { background: rgba(var(--rd-accent-rgb), .35); border-color: var(--rd-accent); }
 #rd-keys button.lock { background: var(--rd-accent); color: var(--rd-accent-ink); }
 #rd-keys button.kb { margin-left: auto; }
@@ -233,55 +316,158 @@ body { background: var(--rd-page); }
   border-radius: 16px; background: var(--rd-bg); border: 1px solid var(--rd-line); box-shadow: 0 8px 24px rgba(0,0,0,.35);
   -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
   touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
-#rd-arrows.on { display: grid; }
-#rd-arrows.dragging { opacity: 0.8; }
+#rd-arrows.on { display: grid; animation: rd-pop .28s var(--rd-spring); }
+#rd-arrows { transition: opacity .15s var(--rd-ease), box-shadow .2s var(--rd-ease); }
+#rd-arrows.dragging { opacity: 0.85; box-shadow: 0 14px 34px rgba(0,0,0,.45); }
 /* noVNC's own button styles add padding and a minimum width: keep every button to its cell */
 #rd-arrows button { box-sizing: border-box; width: 100%; height: 100%; min-width: 0; min-height: 0; margin: 0; padding: 0;
   border-radius: 11px; touch-action: none; -webkit-tap-highlight-color: transparent;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-#rd-arrows .key { border: 1px solid var(--rd-line); background: rgba(255,255,255,.08); color: var(--rd-text); font: 600 24px/1 var(--rd-font); }
-#rd-arrows .key.held { background: var(--rd-accent); color: var(--rd-accent-ink); border-color: transparent; }
+#rd-arrows .key { display: grid; place-items: center; border: 1px solid var(--rd-line); background: rgba(255,255,255,.08); color: var(--rd-text); font: 600 24px/1 var(--rd-font);
+  transition: background-color .12s var(--rd-ease), color .12s var(--rd-ease), transform .1s var(--rd-ease); }
+#rd-arrows .key.held { background: var(--rd-accent); color: var(--rd-accent-ink); border-color: transparent; transform: scale(.94); }
 #rd-arrows .up { grid-area: up; }
 #rd-arrows .left { grid-area: left; }
 #rd-arrows .down { grid-area: down; }
 #rd-arrows .right { grid-area: right; }
 #rd-arrows .grip { grid-area: grip; border: 0; background: transparent; color: var(--rd-muted); cursor: grab; display: grid; place-items: center; }
 #rd-arrows .grip svg { fill: currentColor; }
-#rd-arrows .x { grid-area: x; border: 0; background: transparent; color: var(--rd-muted); font: 400 26px/1 var(--rd-font); }
+#rd-arrows .x { grid-area: x; display: grid; place-items: center; border: 0; background: transparent; color: var(--rd-muted); font: 400 26px/1 var(--rd-font); }
 #rd-arrows .grip:active, #rd-arrows .x:active { background: rgba(255,255,255,.08); }
 
 /* ---------- dialog ---------- */
 #rd-dialog { position: fixed; inset: 0; z-index: 40; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.4); padding: 16px; }
-#rd-dialog.on { display: flex; }
+#rd-dialog.on { display: flex; animation: rd-fade .2s var(--rd-ease); }
+#rd-dialog.on .rd-dialog-card { animation: rd-pop .3s var(--rd-spring); }
 .rd-dialog-card { width: min(420px, 100%); max-height: 86vh; overflow-y: auto; box-sizing: border-box; padding: 18px; border-radius: var(--rd-radius);
-  background: var(--rd-bg-solid); border: 1px solid var(--rd-line); color: var(--rd-text); font: 14px/1.4 var(--rd-font); display: flex; flex-direction: column; gap: 10px; }
+  background: var(--rd-bg-solid); border: 1px solid var(--rd-line); color: var(--rd-text); font: 14px/1.4 var(--rd-font); display: flex; flex-direction: column; gap: 10px;
+  box-shadow: 0 24px 60px rgba(0,0,0,.5); }
 .rd-dialog-card h2 { margin: 0; font-size: 18px; }
 .rd-map-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-.rd-map-row select { font: 14px var(--rd-font); color: var(--rd-text); background: rgba(255,255,255,.07); border: 1px solid var(--rd-line); border-radius: 8px; padding: 8px; min-width: 120px; }
+.rd-map-row select { font: 14px var(--rd-font); color: var(--rd-text); background: rgba(255,255,255,.07) var(--rd-select-arrow) right 10px center / 14px 14px no-repeat;
+  border: 1px solid var(--rd-line); border-radius: 8px; padding: 8px 32px 8px 10px; min-width: 130px; cursor: pointer;
+  -webkit-appearance: none; appearance: none; transition: border-color .15s var(--rd-ease), background-color .15s var(--rd-ease); }
+.rd-map-row select:active { background-color: var(--rd-press); }
+.rd-map-row select option { color: #111; }
 
 /* ---------- zoom section, range inputs ---------- */
 .rd-zoomrow { display: flex; align-items: center; gap: 10px; }
 .rd-zoomrow .rd-range { flex: 1; }
 .rd-zoomrow .rd-note { min-width: 48px; text-align: right; font-variant-numeric: tabular-nums; }
-.rd-range { -webkit-appearance: none; appearance: none; height: 28px; background: transparent; width: 100%; }
-.rd-range::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); }
-.rd-range::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); }
-.rd-range::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; margin-top: -8px; background: var(--rd-accent); border: 0; }
-.rd-range::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: var(--rd-accent); border: 0; }
+/* [type=range] lifts these above noVNC's slider rules (125 px wide, clipped, a blue fill);
+   --fill (set by ui.js) paints the part left of the knob in the accent colour */
+.rd-range[type=range] { -webkit-appearance: none; appearance: none; height: 28px; padding: 0; margin: 0; border: 0; border-radius: 0; background: transparent;
+  width: 100%; min-width: 0; overflow: visible; clip-path: none; cursor: pointer; --fill: 0%; }
+.rd-row > .rd-range[type=range] { flex: 1 1 160px; }
+.rd-range[type=range]::-webkit-slider-runnable-track { height: 4px; margin: 0; border-radius: 2px;
+  background: linear-gradient(to right, var(--rd-accent) var(--fill), rgba(255,255,255,.18) var(--fill)); }
+.rd-range[type=range]::-moz-range-track { height: 4px; border-radius: 2px; background: rgba(255,255,255,.18); }
+.rd-range[type=range]::-moz-range-progress { height: 4px; border-radius: 2px; background: var(--rd-accent); }
+.rd-range[type=range]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 22px; height: 22px; border-radius: 50%; margin-top: -9px;
+  background: #f7faf9; border: 0; clip-path: none; box-shadow: 0 1px 4px rgba(0,0,0,.4), 0 0 0 .5px rgba(0,0,0,.1);
+  transition: transform .2s var(--rd-spring); }
+.rd-range[type=range]::-moz-range-thumb { width: 22px; height: 22px; border-radius: 50%; background: #f7faf9; border: 0; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+.rd-range[type=range]:active::-webkit-slider-thumb { transform: scale(1.12); }
+.rd-range[type=range]:focus-visible { outline: 2px solid var(--rd-accent); outline-offset: 2px; border-radius: 6px; }
 
 /* ---------- files ---------- */
 .rd-progress { height: 6px; border-radius: 3px; background: rgba(255,255,255,.12); overflow: hidden; }
-.rd-progress-bar { height: 100%; width: 0; background: var(--rd-accent); transition: width .2s; }
+.rd-progress-bar { height: 100%; width: 0; background: var(--rd-accent); border-radius: 3px; transition: width .25s var(--rd-ease); }
 .rd-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 13px; }
-.rd-crumb { border: 0; background: transparent; color: var(--rd-accent); font: 500 13px/1.2 var(--rd-font); padding: 4px 4px; border-radius: 6px; }
+.rd-crumb { border: 0; background: transparent; color: var(--rd-accent); font: 500 13px/1.2 var(--rd-font); padding: 5px 6px; border-radius: 6px; cursor: pointer;
+  transition: background-color .15s var(--rd-ease); }
+.rd-crumb:active { background: rgba(var(--rd-accent-rgb), .16); }
 .rd-sep { color: var(--rd-muted); }
 .rd-files { display: flex; flex-direction: column; gap: 4px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
 .rd-file { display: grid; grid-template-columns: 20px 1fr auto; align-items: center; gap: 8px; text-align: left; padding: 9px 10px; min-height: 40px;
-  border: 1px solid var(--rd-line); border-radius: 9px; background: rgba(255,255,255,.04); color: var(--rd-text); font: 13px/1.25 var(--rd-font); }
-.rd-file .ico { color: var(--rd-accent); text-align: center; }
+  border: 1px solid var(--rd-line); border-radius: 9px; background: rgba(255,255,255,.04); color: var(--rd-text); font: 13px/1.25 var(--rd-font); cursor: pointer;
+  transition: background-color .15s var(--rd-ease), border-color .15s var(--rd-ease), transform .12s var(--rd-ease); }
+.rd-file .ico { display: grid; place-items: center; color: var(--rd-muted); }
+.rd-file.dir .ico { color: var(--rd-accent); }
 .rd-file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rd-file .meta { color: var(--rd-muted); font-size: 11px; white-space: nowrap; }
-.rd-file:active { background: rgba(var(--rd-accent-rgb), .18); }
+.rd-file:active { background: rgba(var(--rd-accent-rgb), .18); transform: scale(.985); }
+.rd-files > * { animation: rd-fade .2s var(--rd-ease); }
 #rd-drop { position: fixed; inset: 12px; z-index: 50; display: none; align-items: center; justify-content: center; border: 2px dashed var(--rd-accent);
   border-radius: 18px; background: rgba(11, 20, 17, 0.72); color: var(--rd-text); font: 600 18px/1.3 var(--rd-font); pointer-events: none; }
-#rd-drop.on { display: flex; }
+#rd-drop.on { display: flex; animation: rd-fade .15s var(--rd-ease); }
+
+/* ---------- noVNC's status line, connect and reconnect screens, in the theme ----------
+   Before: a grey bar across the top that covered our toasts, and after Disconnect noVNC's
+   yellow and green logo over a grey Connect button. */
+#noVNC_status { left: 50%; right: auto; width: max-content; max-width: min(92vw, 520px); box-sizing: border-box;
+  top: calc(10px + env(safe-area-inset-top, 0px)); transform: translate(-50%, -14px) scale(.96);
+  display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 10px; border-radius: 12px;
+  border: 1px solid var(--rd-line); color: var(--rd-text); font: 14px/1.35 var(--rd-font); text-align: left; box-shadow: 0 8px 24px rgba(0,0,0,.35);
+  transition: opacity .2s var(--rd-ease), transform .2s var(--rd-ease), visibility 0s .2s; }
+#noVNC_status.noVNC_open { -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); transform: translate(-50%, 0) scale(1); transition: opacity .2s var(--rd-ease), transform .36s var(--rd-spring); }
+#noVNC_status.noVNC_status_normal { background: var(--rd-bg); }
+#noVNC_status.noVNC_status_error { background: rgba(var(--rd-bg-rgb), .94); border-color: color-mix(in srgb, var(--rd-danger) 60%, transparent);
+  box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 3px 0 0 var(--rd-danger); }
+#noVNC_status.noVNC_status_warn { background: rgba(var(--rd-bg-rgb), .94); border-color: rgba(230, 190, 90, .6); box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 3px 0 0 #e6be5a; }
+#noVNC_status::before { flex: none; width: 20px; height: 20px; margin: 0; opacity: .85; overflow: hidden; }
+
+#noVNC_connect_dlg { box-sizing: border-box; width: min(340px, 88vw); max-width: none; padding: 26px 24px 22px; border-radius: 22px; text-align: center;
+  background: var(--rd-bg); border: 1px solid var(--rd-line); color: var(--rd-text); font: 15px/1.4 var(--rd-font); box-shadow: 0 24px 60px rgba(0,0,0,.5);
+  transform: translateY(10px) scale(.97); transition: opacity .25s var(--rd-ease), transform .35s var(--rd-out), visibility 0s .25s; }
+#noVNC_connect_dlg.noVNC_open { -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); transform: none; transition: opacity .25s var(--rd-ease), transform .45s var(--rd-spring); }
+#noVNC_connect_dlg .noVNC_logo { display: none; }
+#noVNC_connect_dlg div { padding: 0; background: none; box-shadow: none; border-radius: 0; font-size: inherit; text-align: center; }
+#noVNC_connect_dlg .rd-conn-icon { display: grid; place-items: center; width: 56px; height: 56px; margin: 0 auto 12px; border-radius: 16px; color: var(--rd-accent-ink);
+  background: linear-gradient(180deg, rgba(255,255,255,.35), rgba(255,255,255,0) 60%), var(--rd-accent);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.5), 0 8px 20px rgba(var(--rd-accent-rgb), .25); }
+#noVNC_connect_dlg h2 { margin: 0 0 4px; font-size: 19px; font-weight: 650; letter-spacing: -.01em; }
+#noVNC_connect_dlg p { margin: 0 0 18px; color: var(--rd-muted); font-size: 13.5px; }
+#noVNC_connect_button { min-height: 46px; padding: 0 20px; border-radius: 12px; background: var(--rd-accent); color: var(--rd-accent-ink); font: 650 16px/1 var(--rd-font);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.22), 0 4px 14px rgba(var(--rd-accent-rgb), .28);
+  transition: transform .12s var(--rd-ease), filter .15s var(--rd-ease); }
+#noVNC_connect_button:active { transform: scale(.97); filter: brightness(.92); }
+#noVNC_connect_button img { display: none; }
+
+#noVNC_transition { background: rgba(0, 0, 0, .55); color: var(--rd-text); font: 15px/1.4 var(--rd-font); gap: 14px;
+  transition: opacity .3s var(--rd-ease), visibility 0s; }
+/* Blurs only while their screen is up. Hidden, a full-screen blur still had to be redrawn on
+   every frame of the desktop, which stalled a software-drawn browser (the test Chromium). */
+:root:is(.noVNC_loading, .noVNC_connecting, .noVNC_disconnecting, .noVNC_reconnecting) #noVNC_transition { -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+#noVNC_transition_text { font-size: 17px; font-weight: 600; }
+#noVNC_transition .noVNC_spinner { order: -1; width: 34px; height: 34px; border-radius: 50%; box-shadow: none; box-sizing: border-box;
+  border: 3px solid rgba(var(--rd-text-rgb), .16); border-top-color: var(--rd-accent); animation: none; }
+/* spin only while the screen is up: a hidden endless animation keeps the browser drawing frames */
+:root:is(.noVNC_loading, .noVNC_connecting, .noVNC_disconnecting, .noVNC_reconnecting) #noVNC_transition .noVNC_spinner { animation: rd-spin .8s linear infinite; }
+#noVNC_transition .noVNC_spinner::before, #noVNC_transition .noVNC_spinner::after { display: none; }
+#noVNC_cancel_reconnect_button { min-height: 38px; padding: 0 18px; border: 1px solid var(--rd-line); border-radius: 10px; color: var(--rd-text);
+  background-color: rgba(255,255,255,.08); font: 500 14px/1 var(--rd-font); transition: background-color .15s var(--rd-ease), transform .12s var(--rd-ease); }
+#noVNC_cancel_reconnect_button:active { background-color: var(--rd-press); transform: scale(.97); }
+
+/* ---------- motion ---------- */
+@keyframes rd-rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes rd-settle { from { opacity: 0; transform: translateX(14px); } }
+@keyframes rd-fade { from { opacity: 0; } }
+@keyframes rd-pop { from { opacity: 0; transform: scale(.94); } }
+@keyframes rd-spin { to { transform: rotate(360deg); } }
+@keyframes rd-pulse { 50% { opacity: .35; } }
+
+/* a mouse gets hover states (on touch screens they would stick after a tap) */
+@media (hover: hover) and (pointer: fine) {
+  .rd-btn:hover, .rd-key:hover, .rd-display:hover, .rd-file:hover { background-color: var(--rd-hover); border-color: rgba(var(--rd-text-rgb), .24); }
+  .rd-btn.primary:hover { background-color: var(--rd-accent); filter: brightness(1.08); }
+  .rd-btn.danger:hover { background-color: color-mix(in srgb, var(--rd-danger) 12%, transparent); }
+  .rd-seg button:not(.on):hover, .rd-icon-btn:hover, #rd-zoombar button:hover, .rd-section summary:hover, .rd-crumb:hover,
+  #rd-arrows .grip:hover, #rd-arrows .x:hover { background-color: var(--rd-hover); }
+  #rd-keys button:hover:not(.on):not(.lock) { background-color: rgba(255,255,255,.12); }
+  #rd-arrows .key:hover:not(.held) { background-color: rgba(255,255,255,.13); }
+  .rd-quick:hover { border-color: rgba(var(--rd-text-rgb), .26); background: linear-gradient(180deg, rgba(255,255,255,.14), rgba(255,255,255,.05)); }
+  .rd-quick:hover .rd-quick-icon { transform: scale(1.05); }
+  #rd-toast button:hover, #noVNC_connect_button:hover { filter: brightness(1.08); }
+  #noVNC_cancel_reconnect_button:hover { background-color: rgba(255,255,255,.13); }
+}
+
+/* the system's "reduce motion" setting turns every animation and slide off */
+@media (prefers-reduced-motion: reduce) {
+  #rd-panel, #rd-panel *, #rd-scrim, #rd-toast, #rd-toast *, #rd-handle, #rd-handle *, #rd-keys, #rd-keys *, #rd-zoombar, #rd-zoombar *,
+  #rd-minimap, #rd-arrows, #rd-arrows *, #rd-dialog, #rd-dialog *, #rd-press-ring, #rd-drop,
+  #noVNC_status, #noVNC_connect_dlg, #noVNC_connect_dlg *, #noVNC_transition, #noVNC_transition * {
+    animation-duration: 1ms !important; animation-iteration-count: 1 !important; animation-delay: 0s !important; transition-duration: 1ms !important; transition-delay: 0s !important;
+  }
+  :root:is(.noVNC_loading, .noVNC_connecting, .noVNC_disconnecting, .noVNC_reconnecting) #noVNC_transition .noVNC_spinner { animation: rd-pulse 1.6s ease-in-out infinite !important; }
+}
