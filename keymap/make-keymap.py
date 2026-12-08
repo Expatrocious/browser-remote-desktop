@@ -45,7 +45,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 XKB_DIR = HERE / "xkb"
-NOVNC = Path("/usr/local/share/novnc/core/input")
+# noVNC's key tables: the installer's own copy first (../novnc), then common system locations.
+NOVNC = next((d for d in (HERE.parent / "novnc/core/input", Path("/usr/local/share/novnc/core/input"),
+              Path("/usr/share/novnc/core/input"), Path("/usr/share/webapps/novnc/core/input"))
+              if (d / "keysymdef.js").exists()), Path("/usr/local/share/novnc/core/input"))
 CLIENT_JS = HERE.parent / "client" / "keymap-extras.js"
 RULES = {"rules": "rdextra", "model": "pc105", "layout": "us", "variant": "", "options": "rdextra:extras"}
 PLAIN = {"rules": "evdev", "model": "pc105", "layout": "us", "variant": "", "options": ""}

@@ -1533,6 +1533,99 @@ async def background_pause_tests(cdp):
     await cdp.js("delete document.hidden; delete document.visibilityState; __rd.settings.set('bgPauseMs', 60000); true")
 
 
+async def privacy_tests(cdp):
+    """Privacy screen panel controls & /api/privacy + privacy-aware displays response."""
+    st = await cdp.js("(async () => (await fetch('/api/privacy', {cache: 'no-store'})).json())()")
+    check("privacy: /api/privacy reports available",
+          st.get("available") is True and st.get("on") is False, str(st))
+
+    await cdp.js("__rd.openPanel(); true")
+    await settle(0.4)
+    ui_init = await cdp.js("""(() => {
+      const imgs = [...document.querySelectorAll('#rd-panel details')];
+      const sec = imgs.find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      if (!sec) return { found: false };
+      const btns = [...sec.querySelectorAll('button')].map(b => ({ text: b.textContent.trim(), hidden: b.style.display === 'none' }));
+      return { found: true, hidden: sec.hidden, btns };
+    })()""")
+    check("privacy: panel section visible with Turn on button",
+          ui_init.get("found") and not ui_init.get("hidden")
+          and any(b["text"] == "Turn on" and not b["hidden"] for b in ui_init.get("btns", []))
+          and any(b["text"] == "Turn off without locking" and b["hidden"] for b in ui_init.get("btns", [])),
+          str(ui_init))
+
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      sec.querySelector('button.rd-btn.primary').click();
+      return true;
+    })()""")
+    await settle(0.5)
+    after_on = await cdp.js("""(async () => {
+      const st = await (await fetch('/api/privacy', {cache: 'no-store'})).json();
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      const btns = [...sec.querySelectorAll('button')].map(b => ({ text: b.textContent.trim(), hidden: b.style.display === 'none' }));
+      const dataOn = sec.querySelector('[data-on]')?.dataset.on;
+      const disp = await (await fetch('/api/displays', {cache: 'no-store'})).json();
+      return { st, btns, dataOn, dispPrivacy: disp.privacy };
+    })()""")
+    check("privacy: Turn on updates state, reveals Turn off without locking, and sets privacy displays flag",
+          after_on["st"].get("on") is True and after_on["st"].get("keep") is True
+          and after_on["dataOn"] == "1" and after_on["dispPrivacy"] is True
+          and any(b["text"] == "Turn off and lock" and not b["hidden"] for b in after_on["btns"])
+          and any(b["text"] == "Turn off without locking" and not b["hidden"] for b in after_on["btns"]),
+          str(after_on))
+
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      const sw = sec.querySelector('input[type="checkbox"]');
+      sw.checked = false;
+      sw.dispatchEvent(new Event('change'));
+      return true;
+    })()""")
+    await settle(0.4)
+    st_unkept = await cdp.js("(async () => (await fetch('/api/privacy', {cache: 'no-store'})).json())()")
+    check("privacy: Keep locked switch updates keep=false",
+          st_unkept.get("on") is True and st_unkept.get("keep") is False, str(st_unkept))
+
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      [...sec.querySelectorAll('button')].find(b => b.textContent.trim() === 'Turn off without locking').click();
+      return true;
+    })()""")
+    await settle(0.4)
+    st_off_unlocked = await cdp.js("(async () => (await fetch('/api/privacy', {cache: 'no-store'})).json())()")
+    check("privacy: Turn off without locking turns privacy off",
+          st_off_unlocked.get("on") is False, str(st_off_unlocked))
+
+    # Turn back on, then Turn off and lock
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      sec.querySelector('button.rd-btn.primary').click();
+      return true;
+    })()""")
+    await settle(0.4)
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      sec.querySelector('button.rd-btn.primary').click();
+      return true;
+    })()""")
+    await settle(0.4)
+    st_final = await cdp.js("(async () => (await fetch('/api/privacy', {cache: 'no-store'})).json())()")
+    check("privacy: Turn off and lock turns privacy off cleanly",
+          st_final.get("on") is False, str(st_final))
+
+    # Reset panel and switch back to checked default
+    await cdp.js("""(() => {
+      const sec = [...document.querySelectorAll('#rd-panel details')].find(d => d.querySelector('summary')?.textContent?.trim() === 'Privacy screen');
+      const sw = sec.querySelector('input[type="checkbox"]');
+      sw.checked = true;
+      sw.dispatchEvent(new Event('change'));
+      return true;
+    })()""")
+    await settle(0.3)
+    await cdp.js("__rd.closePanel(); true")
+
+
 async def session_cookies(cdp):
     r = await cdp.call("Network.getCookies", urls=[BASE])
     return {c["name"]: c["value"] for c in r.get("cookies", [])}
@@ -1556,7 +1649,7 @@ async def main():
                 await phone_tests(cdp)
                 for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
-                              file_tests, audio_tests, cursor_tests, background_pause_tests):
+                              file_tests, audio_tests, cursor_tests, privacy_tests, background_pause_tests):
                     if not only or group.__name__ in only:
                         await cdp.call("Page.bringToFront")
                         await group(cdp)

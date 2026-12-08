@@ -18,9 +18,13 @@ rm -f "$D/rfb.log" "$D/clip.txt"
 setsid python3 -I "$D/fake_rfb.py" "$W/fake.sock" "$D/rfb.log" "$D/clip.txt" > "$W/fake.out" 2>&1 &
 sleep 0.5
 # no desktop variables, like the real bridge started at boot: it has to get them from the session
+chmod +x "$D/fake-privacy"
+printf '{"privacy":{"keep":false}}\n' > "$W/screensaver.json"
 env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DISPLAY \
   RD_PORT=6091 RD_HASH_FILE="$D/test.scrypt" RD_VNC_SOCK="$W/fake.sock" RD_FAKE_DIR="$W" \
-  RD_HYPRCTL="$D/fake-hyprctl" RD_QS="$D/fake-qs" RD_BUSCTL="$D/fake-busctl" RD_GRIM="$D/fake-grim" RD_OVERVIEW_QML="$D/../overview/shell.qml" \
+  RD_HYPRCTL="$D/fake-hyprctl" RD_QS="$D/fake-qs" RD_BUSCTL="$D/fake-busctl" RD_GRIM="$D/fake-grim" \
+  RD_OVERVIEW_QML="$D/../overview/shell.qml" \
+  RD_PRIVACY="$D/fake-privacy" RD_PRIVACY_STATE="$W/privacy-state.json" RD_PRIVACY_CONFIG="$W/screensaver.json" \
   python3 -I "$D/../webvnc.py" > "$W/webvnc.out" 2>&1 &
 BRIDGE=$!
 setsid chromium --headless=new --remote-debugging-port=9333 --user-data-dir="$W/profile" --no-first-run \

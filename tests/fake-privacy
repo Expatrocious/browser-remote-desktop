@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+"""Fake privacy-mode CLI for browser-remote-desktop tests."""
+import json
+import os
+import pathlib
+import sys
+
+STATE = pathlib.Path(os.environ["RD_PRIVACY_STATE"])
+CFG = pathlib.Path(os.environ["RD_PRIVACY_CONFIG"])
+
+
+def load_state():
+    try:
+        return json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return {"on": False, "keep": False}
+
+
+def save_state(st):
+    STATE.write_text(json.dumps(st))
+
+
+def set_keep_cfg(keep):
+    CFG.write_text(json.dumps({"privacy": {"keep": bool(keep)}}))
+
+
+args = sys.argv[1:]
+cmd = args[0] if args else "status"
+st = load_state()
+
+if cmd == "status":
+    if st.get("on"):
+        print("on (kept on)" if st.get("keep") else "on")
+    else:
+        print("off")
+elif cmd == "on":
+    keep = "--keep" in args
+    if not keep and CFG.exists():
+        try:
+            keep = bool(json.loads(CFG.read_text()).get("privacy", {}).get("keep"))
+        except (OSError, ValueError):
+            pass
+    save_state({"on": True, "keep": keep})
+elif cmd == "off":
+    save_state({"on": False, "keep": bool(st.get("keep"))})
+elif cmd == "keep":
+    val = (args[1] if len(args) > 1 else "on") == "on"
+    set_keep_cfg(val)
+    if st.get("on"):
+        st["keep"] = val
+        save_state(st)
+else:
+    sys.exit(2)

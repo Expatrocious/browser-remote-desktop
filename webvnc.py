@@ -869,12 +869,27 @@ async def displays_get(request):
     except (OSError, ValueError, asyncio.TimeoutError):
         return web.json_response({"outputs": []}, status=503)
     outputs, current = [], None
+    # Privacy screen on: real monitors show the screensaver cover, so offer only
+    # the private copy of each monitor (PRIVACY-<monitor>) labelled by its name.
+    private = privacy_state()["on"]
+    real = {str(o.get("name", "")): str(o.get("description", "")) for o in outs or []}
     for o in outs or []:
-        outputs.append({"name": str(o.get("name", ""))[:64], "description": str(o.get("description", ""))[:160],
+        name = str(o.get("name", ""))[:64]
+        if private != name.startswith("PRIVACY-"):
+            continue
+        label = name[len("PRIVACY-"):] if private else name
+        desc = (f"Private copy of {real.get(label, label)}" if private else str(o.get("description", "")))[:160]
+        outputs.append({"name": name, "label": label, "description": desc,
                         "width": int(o.get("width", 0) or 0), "height": int(o.get("height", 0) or 0)})
         if o.get("captured"):
-            current = outputs[-1]["name"]
-    return web.json_response({"current": current, "outputs": outputs})
+            current = name
+    if private:
+        try:
+            xs = {m.get("name"): (m.get("x", 0), m.get("y", 0)) for m in await hypr("monitors")}
+            outputs.sort(key=lambda o: xs.get(o["label"], (1 << 30, 0)))
+        except HELPER_ERRORS:
+            pass
+    return web.json_response({"current": current, "outputs": outputs, "privacy": private})
 
 
 async def displays_set(request):
@@ -885,7 +900,10 @@ async def displays_set(request):
     try:
         name = str((await request.json()).get("name", ""))
         outs = await wayvncctl("output-list")
-        if name not in {str(o.get("name")) for o in outs or []}:
+        names = {str(o.get("name")) for o in outs or []}
+        if privacy_state()["on"] and not name.startswith("PRIVACY-"):
+            name = "PRIVACY-" + name
+        if name not in names:
             raise web.HTTPBadRequest(text="unknown output")
         await wayvncctl("output-set", name)
     except (OSError, ValueError, asyncio.TimeoutError):
@@ -893,33 +911,31 @@ async def displays_set(request):
     return web.json_response({"ok": True})
 
 
-PRIVACY_BIN = Path.home() / ".local/bin/privacy-mode"
+PRIVACY_BIN = Path(os.environ.get("RD_PRIVACY", str(Path.home() / ".local/bin/privacy-mode")))
+PRIVACY_STATE = Path(os.environ.get("RD_PRIVACY_STATE",
+    str(Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "privacy-mode/state.json")))
+PRIVACY_CONFIG = Path(os.environ.get("RD_PRIVACY_CONFIG", str(Path.home() / ".config/screensaver/config.json")))
 
-async def privacy_state():
-    code, out = await run(str(PRIVACY_BIN), "status")
-    if code != 0:
-        return None
-    text = (out or b"").decode(errors="replace").strip()
-    on = text.startswith("on")
-    keep = "kept on" in text
-    if not on:
-        try:
-            cfg = json.loads((Path.home() / ".config/screensaver/config.json").read_text())
-            keep = bool((cfg.get("privacy") or {}).get("keep"))
-        except (OSError, ValueError):
-            keep = False
-    return {"available": True, "on": on, "keep": keep, "status": text}
+
+def privacy_state():
+    try:
+        st = json.loads(PRIVACY_STATE.read_text())
+    except (OSError, ValueError):
+        st = {}
+    try:
+        keep_pref = bool((json.loads(PRIVACY_CONFIG.read_text()).get("privacy") or {}).get("keep"))
+    except (OSError, ValueError, AttributeError):
+        keep_pref = False
+    on = bool(st.get("on"))
+    keep = bool(st.get("keep")) if on else keep_pref
+    return {"available": os.access(PRIVACY_BIN, os.X_OK), "on": on, "keep": keep}
+
 
 async def privacy_get(request):
     if not valid_session(request):
         raise web.HTTPForbidden()
-    if not PRIVACY_BIN.is_file():
-        return web.json_response({"available": False, "on": False, "keep": False})
-    try:
-        data = await privacy_state()
-    except (OSError, ValueError, asyncio.TimeoutError):
-        return web.json_response({"available": False, "on": False, "keep": False}, status=503)
-    return web.json_response(data or {"available": False, "on": False, "keep": False})
+    return web.json_response(privacy_state())
+
 
 async def privacy_post(request):
     """Turn the privacy screen on or off. 'keep' stops a disconnect from ending it."""
@@ -927,27 +943,29 @@ async def privacy_post(request):
         raise web.HTTPForbidden()
     if request.headers.get("X-RD-Request") != "1" or not same_origin(request):
         raise web.HTTPForbidden(text="bad request origin")
-    if not PRIVACY_BIN.is_file():
+    if not os.access(PRIVACY_BIN, os.X_OK):
         raise web.HTTPNotFound(text="privacy mode is not installed")
-    action = str((await request.json()).get("action", ""))
+    try:
+        action = str((await request.json()).get("action", ""))
+    except ValueError:
+        raise web.HTTPBadRequest(text="bad body")
     commands = {
-        "on": ["on", "--keep"],          # stay on after the phone disconnects
-        "on-timed": ["on"],              # old behavior: end a few minutes after disconnect
-        "off": ["off", "--lock"],        # lift the cover but leave the screen locked
-        "off-unlocked": ["off"],
-        "keep-on": ["keep", "on"],
-        "keep-off": ["keep", "off"],
+        "on": ("on", "--keep"),          # stay on after the phone disconnects
+        "on-timed": ("on",),             # end a few minutes after disconnect
+        "off": ("off", "--lock"),        # lift the cover but leave the screen locked
+        "off-unlocked": ("off",),
+        "keep-on": ("keep", "on"),
+        "keep-off": ("keep", "off"),
     }
     if action not in commands:
         raise web.HTTPBadRequest(text="unknown action")
     try:
-        code, out = await run(str(PRIVACY_BIN), *commands[action], timeout=8)
+        code, out = await run(str(PRIVACY_BIN), *commands[action], env=await session_env(), timeout=45)
     except (OSError, asyncio.TimeoutError):
-        return web.json_response({"ok": False}, status=503)
+        return web.json_response({"ok": False, **privacy_state()}, status=503)
     if code != 0:
-        return web.json_response({"ok": False, "error": (out or b"privacy-mode failed").decode(errors="replace").strip()[:200]}, status=409)
-    data = await privacy_state()
-    return web.json_response({"ok": True, **(data or {})})
+        return web.json_response({"ok": False, "error": (out or b"privacy-mode failed").decode(errors="replace").strip()[:200], **privacy_state()}, status=409)
+    return web.json_response({"ok": True, **privacy_state()})
 
 
 async def run(*args, env=None, capture=True, timeout=3):

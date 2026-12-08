@@ -171,46 +171,85 @@ export function init(rd) {
   }
 
   // ===== Privacy screen =====
-  // Covers the office display and locks the keyboard. "Keep locked" stops a disconnect
-  // from turning that cover off (the work-computer bug).
+  // Covers physical displays with the screensaver and disables local keyboard/mouse while this
+  // remote view keeps working. Supports staying locked after disconnect or unlocking in place.
   {
     const s = section('Privacy screen', true);
+    const state = { on: false, keep: true, busy: false };
     const status = el('span', { class: 'rd-note', text: 'Checking…' });
-    const keep = el('input', { type: 'checkbox', checked: true });
-    const toggle = button('Turn on', async () => {
-      toggle.disabled = true;
-      const action = status.dataset.on === '1' ? 'off' : (keep.checked ? 'on' : 'on-timed');
+    const keep = el('input', { type: 'checkbox', role: 'switch', checked: true });
+    const toggle = button('Turn on', () => act(state.on ? 'off' : (keep.checked ? 'on' : 'on-timed')), 'primary');
+    const plainOff = button('Turn off without locking', () => act('off-unlocked'));
+    plainOff.style.display = 'none';
+
+    function paint(data) {
+      if (data && typeof data.on === 'boolean') state.on = data.on;
+      if (data && typeof data.keep === 'boolean') state.keep = state.on ? data.keep : (data.keep || !state.on);
+      status.dataset.on = state.on ? '1' : '0';
+      status.textContent = state.busy ? 'Working…'
+        : state.on ? (state.keep ? 'On, stays on if you disconnect' : 'On, ends a few minutes after you disconnect')
+        : 'Off';
+      toggle.textContent = state.on ? 'Turn off and lock' : 'Turn on';
+      toggle.disabled = state.busy;
+      plainOff.style.display = state.on ? '' : 'none';
+      plainOff.disabled = state.busy;
+      keep.checked = state.keep;
+      keep.disabled = state.busy;
+    }
+
+    async function load() {
       try {
-        const res = await fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' }, body: JSON.stringify({ action }) });
-        const data = await res.json();
+        const r = await fetch('/api/privacy', { cache: 'no-store' });
+        if (!r.ok) throw new Error(r.status);
+        const data = await r.json();
+        const details = s.closest('details');
+        if (details) details.hidden = !data.available;
+        if (!data.available) return;
+        paint(data);
+      } catch (e) { status.textContent = e.message || 'Could not read privacy status'; }
+    }
+
+    async function act(action) {
+      state.busy = true;
+      paint();
+      try {
+        const res = await fetch('/api/privacy', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' },
+          body: JSON.stringify({ action }),
+        });
+        const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'failed');
         paint(data);
-      } catch (e) { status.textContent = e.message; }
-      toggle.disabled = false;
-    });
-    keep.addEventListener('change', () => {
-      if (status.dataset.on === '1') {
-        fetch('/api/privacy', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-RD-Request': '1' }, body: JSON.stringify({ action: keep.checked ? 'keep-on' : 'keep-off' }) }).catch(() => {});
+        if (action === 'on' || action === 'on-timed') rd.toast(data.on ? 'Privacy screen on' : 'Could not turn on privacy screen');
+        else if (action === 'off') rd.toast(data.on ? 'Could not turn it off' : 'Privacy screen off. The computer is locked: type your password to unlock.', 5000);
+        else if (action === 'off-unlocked') rd.toast(data.on ? 'Could not turn it off' : 'Privacy screen off');
+        else rd.toast(data.keep ? 'It will stay on after you disconnect' : 'It will end a few minutes after you disconnect');
+      } catch (e) {
+        status.textContent = e.message || 'Could not reach the computer';
+        rd.toast('Could not update privacy screen');
       }
-    });
-    function paint(data) {
-      status.dataset.on = data.on ? '1' : '0';
-      status.textContent = data.on ? (data.keep ? 'On, stays on if you disconnect' : 'On, ends a few minutes after you disconnect') : 'Off';
-      toggle.textContent = data.on ? 'Turn off and lock' : 'Turn on';
-      if (typeof data.keep === 'boolean') keep.checked = data.keep || !data.on;
+      state.busy = false;
+      paint();
+      setTimeout(loadDisplays, 800);
+      setTimeout(load, 1200);
     }
+
+    keep.addEventListener('change', () => {
+      state.keep = keep.checked;
+      act(keep.checked ? 'keep-on' : 'keep-off');
+    });
+
     s.append(
-      row('Office screen', status),
+      row('Physical screens', status),
       row('Keep locked when I disconnect', rd.ui.switchFor(keep)),
-      el('p', { class: 'rd-note', text: 'Checked: the cover stays up after you disconnect, so the office never sees the desktop. Unchecked: it ends after a few minutes and leaves the lock screen.' }),
-      rd.ui.btns(toggle)
+      el('p', { class: 'rd-note', text: 'On: the cover stays up after you disconnect so physical monitors never show the desktop. Off: it locks and ends a few minutes after you leave.' }),
+      rd.ui.btns(toggle, plainOff)
     );
-    body.append(s);
     rd.on('privacy-refresh', paint);
-    fetch('/api/privacy').then((r) => r.json()).then((data) => {
-      if (data.available) paint(data);
-      else status.textContent = 'Privacy screen is not installed';
-    }).catch((e) => { status.textContent = e.message || 'Could not read privacy status'; });
+    rd.on('panel', ({ open }) => { if (open) load(); });
+    rd.on('connect', load);
+    load();
   }
 
   // ===== Session options =====
@@ -427,13 +466,15 @@ export function init(rd) {
       const d = await r.json();
       displayBox.replaceChildren();
       const outs = Array.isArray(d.outputs) ? d.outputs : [];
+      if (d.privacy) displayBox.append(el('small', { class: 'rd-hint', text: 'Privacy screen is on: these are private copies of your monitors. Physical screens show only the cover.' }));
       if (outs.length <= 1) {
-        displayBox.append(el('small', { class: 'rd-hint', text: outs.length ? `Showing ${outs[0].name} (${outs[0].width}×${outs[0].height}). Connect another monitor to choose between them.` : 'No displays found.' }));
+        const shown = outs[0] ? (outs[0].label || outs[0].name) : '';
+        displayBox.append(el('small', { class: 'rd-hint', text: outs.length ? `Showing ${shown} (${outs[0].width}×${outs[0].height}). Connect another monitor to choose between them.` : 'No displays found.' }));
         return;
       }
       for (const o of outs) {
         const b = el('button', { type: 'button', class: 'rd-display' + (o.name === d.current ? ' on' : ''), onclick: () => pickDisplay(o.name) },
-          el('strong', { text: o.name }), el('small', { text: `${o.description || ''} ${o.width}×${o.height}`.trim() }));
+          el('strong', { text: o.label || o.name }), el('small', { text: `${o.description || ''} ${o.width}×${o.height}`.trim() }));
         displayBox.append(b);
       }
     } catch (e) {
