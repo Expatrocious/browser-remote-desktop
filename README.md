@@ -82,7 +82,7 @@ phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:60
 - `webvnc.py` (aiohttp) serves the login page, noVNC and the client, and pipes the browser's WebSocket to wayvnc's unix socket. It also streams sound, works out the cursor's shape (Hyprland shares named cursors as a blank image, so the bridge compares two tiny screenshots around the pointer, with and without the cursor, against the cursor theme) and handles files.
 - `start-wayvnc` starts wayvnc with the generated keyboard layout, or plain US if the layout can't be checked or compiled.
 - `keymap/make-keymap.py` builds and checks that layout (Hyprland only).
-- `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If you have your own at `~/.config/show-all-windows/shell.qml`, that one is used.
+- `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If your desktop has an overview of its own, put a program (or a link to one) at `~/.config/remote-desktop/overview`: it is called with `open`, `close` or `state`, and `state` prints `open` or `closed`. The phone then opens yours. A Quickshell overview at `~/.config/show-all-windows/shell.qml` is used as well.
 - `client/` is the browser client: noVNC's modules with a phone-first interface layered on top. noVNC styles every button, select and slider on the page (a minimum width of 8em, a grey overlay, a 125 px clipped slider); `client/rd.css` undoes that for the client's own controls at the same specificity, so its class rules decide.
 - The bridge starts at boot, before your desktop session exists, so it reads the session's variables (`WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`) from the systemd user manager whenever it talks to the desktop.
 

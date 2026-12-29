@@ -1191,6 +1191,24 @@ async def view_tests(cdp):
     check("overview: tapping the button again closes it; the view goes back to where it was",
           not os.path.exists(flag) and abs(v2["zoom"] - v1["zoom"]) < 1e-6 and abs(v2["panX"] - v1["panX"]) < 0.5
           and abs(v2["panY"] - v1["panY"]) < 0.5 and not st["pill"] and st["label"] == "Show all windows", f"before={v1} after={v2} {st}")
+    # a desktop with an overview of its own brings a program for it; the bundled one is then left alone
+    own, said = os.path.join(fake, "own-overview"), os.path.join(fake, "own-said")
+    with open(own, "w") as f:
+        f.write("""#!/bin/bash
+S="$RD_FAKE_DIR/own-open"; [[ ${WAYLAND_DISPLAY:-} == wayland-rd-test ]] || exit 1
+[[ -e $RD_FAKE_DIR/own-broken ]] && exit 1
+case $1 in state) [[ -e $S ]] && echo open || echo closed ;; open) echo open >> "$RD_FAKE_DIR/own-said"; touch "$S" ;; close) echo close >> "$RD_FAKE_DIR/own-said"; rm -f "$S" ;; esac
+""")
+    os.chmod(own, 0o755)
+    post = "(a) => fetch('/api/overview', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-RD-Request': '1'}, body: JSON.stringify({action: a})}).then(r => r.json())"
+    got = [await cdp.js(f"({post})('open')"), await cdp.js("fetch('/api/overview').then(r => r.json())"), await cdp.js(f"({post})('open')"), await cdp.js(f"({post})('close')")]
+    check("overview: the desktop's own one is used where it brings a program for it",
+          got == [{"ok": True, "open": True}, {"available": True, "open": True}, {"ok": True, "open": True}, {"ok": True, "open": False}]
+          and open(said).read().split() == ["open", "close"] and not os.path.exists(flag), str(got))
+    open(os.path.join(fake, "own-broken"), "w").close()
+    got = [await cdp.js(f"({post})('open')"), os.path.exists(flag), await cdp.js(f"({post})('close')")]
+    check("overview: and when that program fails, the bundled one does it", got == [{"ok": True, "open": True}, True, {"ok": True, "open": False}], str(got))
+    os.unlink(own)
     os.unlink(active)
     w = await cdp.js("fetch('/api/window').then(r => r.json())")
     check("overview: no focused window = empty answer", w == {}, str(w))

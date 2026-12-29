@@ -1094,23 +1094,42 @@ async def active_window(request):
 
 
 # ---- show all windows (12/1): the desktop's Mission Control style overview, opened from the phone ----
+# A desktop with an overview of its own brings a program that speaks for it (12/28): it is called with "open", "close" or "state", and
+# "state" prints open or closed. Without one, or when it fails, the bundled Quickshell overview does the job.
+def overview_own():
+    p = Path(os.environ.get("RD_OVERVIEW") or Path.home() / ".config/remote-desktop/overview")
+    return str(p) if p.is_file() and os.access(p, os.X_OK) else None
+
+
 def overview_qml():
-    """The desktop's own overview (the one its shortcut opens) if it has one, else the bundled copy."""
     env = os.environ.get("RD_OVERVIEW_QML")
     for p in [Path(env)] if env else [Path.home() / ".config/show-all-windows/shell.qml",
                                       Path(__file__).resolve().parent / "overview/shell.qml"]:
-        if p.is_file():
-            return p
+        if p.is_file() and shutil.which(QS):
+            return str(p)
     return None
 
 
-async def overview_is_open(qml):
-    _, out = await run(QS, "list", "--json", "-p", str(qml), env=await session_env())
+async def overview_look():
+    """Who shows all windows here, and is it open: (own program or None, QML file or None, open)."""
+    env = await session_env()
+    own = overview_own()
+    if own:
+        try:
+            code, out = await run(own, "state", env=env)
+            if code == 0 and out.strip() in (b"open", b"closed"):
+                return own, None, out.strip() == b"open"
+        except (OSError, asyncio.TimeoutError):
+            pass                           # it can't be asked: the bundled one then
+    qml = overview_qml()
+    if not qml:
+        return None, None, False
+    _, out = await run(QS, "list", "--json", "-p", qml, env=env)
     try:
         found = json.loads(out)
-    except ValueError:
-        return False                       # 'No running instances for "..."'
-    return isinstance(found, list) and len(found) > 0
+    except ValueError:                     # 'No running instances for "..."'
+        found = None
+    return None, qml, isinstance(found, list) and len(found) > 0
 
 
 overview_lock = asyncio.Lock()
@@ -1119,11 +1138,9 @@ overview_lock = asyncio.Lock()
 async def overview_get(request):
     if not valid_session(request):
         raise web.HTTPForbidden()
-    qml = overview_qml()
-    if not qml or not shutil.which(QS):
-        return web.json_response({"available": False, "open": False})
     try:
-        return web.json_response({"available": True, "open": await overview_is_open(qml)})
+        own, qml, is_open = await overview_look()
+        return web.json_response({"available": bool(own or qml), "open": is_open})
     except (OSError, asyncio.TimeoutError):
         return web.json_response({"available": False, "open": False})
 
@@ -1137,23 +1154,26 @@ async def overview_post(request):
         raise web.HTTPBadRequest(text="bad request body")
     if action not in ("open", "close"):
         raise web.HTTPBadRequest(text="unknown action")
-    qml = overview_qml()
-    if not qml or not shutil.which(QS):
-        return web.json_response({"ok": False, "open": False}, status=503)
     async with overview_lock:
         try:
             env = await session_env()
-            if action == "close":
-                await run(QS, "kill", "-p", str(qml), env=env)
-            elif not await overview_is_open(qml):
-                # the same command line as the desktop's own shortcut, so either one closes it;
-                # SHOW_ALL_WINDOWS_TOUCH asks for tiles as big as the screen allows (finger-sized)
-                await run("setsid", "-f", QS, "-p", str(qml), env={**env, "SHOW_ALL_WINDOWS_TOUCH": "1"}, capture=False)
-            for _ in range(30):                         # Quickshell takes a moment to start or quit
-                if await overview_is_open(qml) == (action == "open"):
-                    break
-                await asyncio.sleep(0.1)
-            return web.json_response({"ok": True, "open": await overview_is_open(qml)})
+            own, qml, is_open = await overview_look()
+            if not own and not qml:
+                return web.json_response({"ok": False, "open": False}, status=503)
+            if is_open != (action == "open"):
+                if own:
+                    await run(own, action, env=env)
+                elif action == "close":
+                    await run(QS, "kill", "-p", qml, env=env)
+                else:
+                    # SHOW_ALL_WINDOWS_TOUCH asks for tiles as big as the screen allows (finger-sized)
+                    await run("setsid", "-f", QS, "-p", qml, env={**env, "SHOW_ALL_WINDOWS_TOUCH": "1"}, capture=False)
+                for _ in range(30):                     # it takes a moment to start or quit
+                    is_open = (await overview_look())[2]
+                    if is_open == (action == "open"):
+                        break
+                    await asyncio.sleep(0.1)
+            return web.json_response({"ok": True, "open": is_open})
         except (OSError, asyncio.TimeoutError):
             return web.json_response({"ok": False, "open": False}, status=503)
 

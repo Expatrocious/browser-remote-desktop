@@ -23,7 +23,7 @@ printf '{"privacy":{"keep":false}}\n' > "$W/screensaver.json"
 env -u WAYLAND_DISPLAY -u HYPRLAND_INSTANCE_SIGNATURE -u DISPLAY \
   RD_PORT=6091 RD_HASH_FILE="$D/test.scrypt" RD_VNC_SOCK="$W/fake.sock" RD_FAKE_DIR="$W" \
   RD_HYPRCTL="$D/fake-hyprctl" RD_QS="$D/fake-qs" RD_BUSCTL="$D/fake-busctl" RD_GRIM="$D/fake-grim" \
-  RD_OVERVIEW_QML="$D/../overview/shell.qml" \
+  RD_OVERVIEW_QML="$D/../overview/shell.qml" RD_OVERVIEW="$W/own-overview" \
   RD_PRIVACY="$D/fake-privacy" RD_PRIVACY_STATE="$W/privacy-state.json" RD_PRIVACY_CONFIG="$W/screensaver.json" \
   python3 -I "$D/../webvnc.py" > "$W/webvnc.out" 2>&1 &
 BRIDGE=$!
