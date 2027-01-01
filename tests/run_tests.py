@@ -1683,6 +1683,68 @@ async def privacy_tests(cdp):
     await cdp.js("__rd.closePanel(); true")
 
 
+async def video_tests(cdp):
+    """The picture as video: asked for, told its colours, and given up on a browser whose decoder fails."""
+    async def wait_for(expr, want=True, tries=40):
+        for _ in range(tries):
+            await asyncio.sleep(0.15)
+            try:
+                if await cdp.js(expr) == want:
+                    return True
+            except RuntimeError:
+                pass
+        return False
+    if not await cdp.js("__rd.video.possible"):
+        return skip("video", "this Chromium has no VideoDecoder")
+    await cdp.js("__rd.video.set(true); true")
+    await settle(0.5)
+    await wait_for("__rd.connected()")
+    encs = since(0, "encodings")[-1]["encs"]
+    if 50 not in encs:
+        return skip("video", "this Chromium cannot decode H.264")
+    check("video: asked for first, still pictures behind it", encs.index(50) < encs.index(7), str(encs[:6]))
+    # the decoder is told the colours, and the page is marked only once a picture has come out
+    r = await cdp.js("""(async () => {
+      const Real = Object.getPrototypeOf(VideoDecoder), keep = Real.prototype.configure; let seen;
+      Real.prototype.configure = function (c) { seen = c; };
+      const d = new VideoDecoder({ output() {}, error() {} });
+      d.configure({ codec: 'avc1.424033', codedWidth: 64, codedHeight: 64 }); const avc = seen.colorSpace;
+      d.configure({ codec: 'vp8' }); const vp8 = seen.colorSpace;
+      Real.prototype.configure = keep; d.close();
+      return { avc, vp8: vp8 === undefined, cls: document.body.classList.contains('rd-video') }; })()""")
+    check("video: the decoder is told the colours of H.264, and of nothing else",
+          r["avc"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "fullRange": False} and r["vp8"], str(r))
+    check("video: no colour correction while still pictures come", r["cls"] is False, str(r))
+    broken = """(() => { const d = new VideoDecoder({ output() {}, error() {} });
+      d.configure({ codec: 'avc1.424033', codedWidth: 64, codedHeight: 64 });
+      d.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: new Uint8Array([0,0,0,1,0x65,1,2,3,4,5,6,7,8]) })); return true; })()"""
+    for n, want in ((1, True), (2, False)):
+        mark = len(log_lines())
+        await cdp.js(broken)
+        again = False
+        for _ in range(50):
+            await asyncio.sleep(0.15)
+            e = since(mark, "encodings")
+            if e:
+                again = True
+                break
+        back = await wait_for("!!__rd.rfb && __rd.connected()")
+        has = again and 50 in e[-1]["encs"]
+        check("video: a failing decoder connects again by itself" if want else "video: the second failure goes back to still pictures on this device",
+              again and back and has == want and (await cdp.js("__rd.settings.get('video', 'on')")) == ("on" if want else "off"), f"again={again} back={back} has={has}")
+    mark = len(log_lines())
+    await cdp.js("__rd.video.set(true); true")
+    await settle(1.2)
+    e = since(mark, "encodings")
+    check("video: the switch in the menu brings it back", bool(e) and 50 in e[-1]["encs"] and await wait_for("__rd.connected()"))
+    # the bridge must not squeeze the picture a second time
+    async with aiohttp.ClientSession(cookie_jar=aiohttp.CookieJar(unsafe=True)) as s:
+        await s.post(BASE + "/login", data={"password": PASSWORD})
+        async with s.ws_connect(BASE + "/websockify", protocols=("binary",), compress=15) as ws:
+            ext = ws._response.headers.get("Sec-WebSocket-Extensions", "")
+    check("video: the bridge sends the picture uncompressed", "deflate" not in ext, ext)
+
+
 async def polish_tests(cdp):
     """12/8 polish pass: noVNC's control styles no longer leak into ours, layout fixes, drawn icons,
     toasts that wrap and stay clear of noVNC's status line, the restyled disconnected screen, motion."""
@@ -1842,7 +1904,7 @@ async def main():
                 for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
                               file_tests, audio_tests, cursor_tests, privacy_tests, background_pause_tests,
-                              polish_tests):
+                              video_tests, polish_tests):
                     if not only or group.__name__ in only:
                         await cdp.call("Page.bringToFront")
                         await group(cdp)

@@ -516,6 +516,8 @@ export function init(rd) {
     const s = section('Picture quality');
     s.append(row('Quality', segmented([['best', 'Best'], ['balanced', 'Balanced'], ['saver', 'Data saver']], rd.settings.get('quality', 'balanced'),
       (v) => { rd.settings.set('quality', v); applyQuality(); }), 'Data saver helps on a slow mobile connection'));
+    if (rd.video && rd.video.possible) s.append(row('Picture sent as', segmented([['on', 'Video'], ['off', 'Still pictures']], rd.video.on() ? 'on' : 'off',
+      (v) => rd.video.set(v === 'on')), 'Video is quicker. Still pictures work in every browser'));
   }
   rd.on('connect', applyQuality);
 
@@ -531,7 +533,7 @@ export function init(rd) {
       ['Zoom', `${Math.round((rd.view.zoom || 1) * 100)}%`],
       ['Mouse mode', rd.mode ? rd.mode() : '—'],
       ['Mouse attached', rd.mouseActive ? 'yes' : 'no'],
-      ['Picture', rd.settings.get('quality', 'balanced')],
+      ['Picture', `${rd.settings.get('quality', 'balanced')}, ${rd.video && rd.video.running() ? 'video' : 'still pictures'}`],
       ['Sound', rd.audio && rd.audio.running ? `${rd.audio.codec}, ${(rd.audioStats || {}).bufferedMs || 0} ms buffer, ${(rd.audioStats || {}).underruns || 0} gaps` : 'off'],
       ['Connection', `${location.protocol === 'https:' ? 'HTTPS' : 'HTTP'} via ${location.host}`],
     ];

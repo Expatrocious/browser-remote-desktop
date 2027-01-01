@@ -10,6 +10,7 @@
 //   audio.js         desktop sound (Opus/PCM over /api/audio, AudioWorklet player)
 //   cursor.js        the desktop's cursor shape for the drawn pointer and a mouse (/api/cursor)
 //   files.js         upload to / download from the PC
+//   video.js         the picture as video, with a way back to still pictures
 import UI from '../app/ui.js';
 import RFB from '../core/rfb.js';
 import KeyTable from '../core/input/keysym.js';
@@ -23,6 +24,7 @@ import * as windows from './windows.js';
 import * as audio from './audio.js';
 import * as files from './files.js';
 import * as cursor from './cursor.js';
+import * as video from './video.js';
 
 const SETTINGS_KEY = 'rd.settings.v1';
 
@@ -194,6 +196,11 @@ function resumeFromBackground(tries = 0) {
   rd.toast('Reconnecting…');
   try { UI.connect(); } catch (e) { console.error(e); }
 }
+// connect again by hand (a new picture encoding needs a fresh start)
+rd.reconnect = () => {
+  try { UI.disconnect(); } catch (e) { console.error(e); }
+  resumeFromBackground();
+};
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenSince = Date.now(); return; }
   hiddenSince = 0;
@@ -212,6 +219,7 @@ try {
 } catch (e) {}
 
 // ---- start the modules ----
+video.init(rd);   // first: the menu asks it
 ui.init(rd);
 touch.init(rd);
 mouse.init(rd);

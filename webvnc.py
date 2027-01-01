@@ -1227,7 +1227,8 @@ async def websockify(request):
     host = request.headers.get("X-Forwarded-Host") or request.host
     if origin and origin.split("://", 1)[-1] != host:
         raise web.HTTPForbidden(text="bad origin")
-    ws = web.WebSocketResponse(protocols=("binary",), max_msg_size=0, heartbeat=30)
+    # never compressed here: the picture already is, and doing it again cost 26 ms for a full 4K change
+    ws = web.WebSocketResponse(protocols=("binary",), max_msg_size=0, heartbeat=30, compress=False)
     await ws.prepare(request)
     try:
         reader, writer = await connect_vnc()
