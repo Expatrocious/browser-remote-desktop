@@ -1,0 +1,495 @@
+--- pristine/include/bandwidth.h
++++ neatvnc/include/bandwidth.h
+@@ -11,4 +11,4 @@
+ 
+ void bwe_feed(struct bwe* self, const struct bwe_sample* sample);
+ void bwe_update_rtt_min(struct bwe* self, int rtt_min);
+-int bwe_get_estimate(const struct bwe* self);
++double bwe_get_estimate(const struct bwe* self);
+--- pristine/include/client.h
++++ neatvnc/include/client.h
+@@ -96,6 +96,7 @@
+ 		unsigned int width, height;
+ 	} continuous_updates;
+ 	struct encoder* encoder;
++	struct aml_timer* sharpen_timer;
+ 	struct encoder* zrle_encoder;
+ 	struct encoder* tight_encoder;
+ 	struct compositor* compositor;
+--- pristine/include/enc/h264-encoder.h
++++ neatvnc/include/enc/h264-encoder.h
+@@ -18,6 +18,9 @@
+ #include <stdint.h>
+ #include <unistd.h>
+ #include <stdbool.h>
++#include <pixman.h>
++
++#define H264_MAX_SHARP 24
+ 
+ struct nvnc_frame;
+ struct h264_encoder;
+@@ -37,6 +40,13 @@
+ 	h264_encoder_packet_handler_fn on_packet_ready;
+ 	void* userdata;
+ 	bool next_frame_should_be_keyframe;
++
++	/* The next frame is encoded with a coarser quantiser (by this many
++	 * steps), except inside these boxes. 0 = the whole frame is sharp.
++	 */
++	int soft_delta;
++	int n_sharp;
++	struct pixman_box16 sharp[H264_MAX_SHARP];
+ };
+ 
+ struct h264_encoder* h264_encoder_create(uint32_t width, uint32_t height,
+--- pristine/src/bandwidth.c
++++ neatvnc/src/bandwidth.c
+@@ -100,7 +100,7 @@
+ 	self->rtt_min = rtt_min;
+ }
+ 
+-int bwe_get_estimate(const struct bwe* self)
++double bwe_get_estimate(const struct bwe* self)
+ {
+-	return round(self->estimate);
++	return self->estimate;
+ }
+--- pristine/src/enc/h264/ffmpeg-impl.c
++++ neatvnc/src/enc/h264/ffmpeg-impl.c
+@@ -283,7 +283,7 @@
+ 			"hwmap=mode=direct:derive_device=vaapi"
+ 			",scale_vaapi=format=nv12:mode=fast"
+ 			":out_color_matrix=bt709:out_range=limited"
+-			":out_color_primaries=bt709:out_color_transfer=bt709",
++			":out_color_primaries=bt709:out_color_transfer=iec61966-2-1",
+ 			outputs, inputs, NULL);
+ 	if (rc != 0)
+ 		goto failure;
+@@ -332,7 +332,7 @@
+ 	c->colorspace = AVCOL_SPC_BT709;
+ 	c->color_primaries = AVCOL_PRI_BT709;
+ 	c->color_range = AVCOL_RANGE_MPEG;
+-	c->color_trc = AVCOL_TRC_BT709;
++	c->color_trc = AVCOL_TRC_IEC61966_2_1;
+ 
+ 	return 0;
+ }
+@@ -446,6 +446,42 @@
+ 	return aml_start(aml_get_default(), self->work);
+ }
+ 
++/* Tells the encoder which parts of the frame are to be sharp. Drivers that
++ * don't know regions ignore this and everything is encoded sharp.
++ */
++static void h264_encoder__mark_regions(struct h264_encoder_ffmpeg* self,
++		AVFrame* frame)
++{
++	struct h264_encoder* base = &self->base;
++	if (base->soft_delta <= 0)
++		return;
++
++	int n = base->n_sharp + 1;
++	AVFrameSideData* sd = av_frame_new_side_data(frame,
++			AV_FRAME_DATA_REGIONS_OF_INTEREST,
++			n * sizeof(AVRegionOfInterest));
++	if (!sd)
++		return;
++
++	// Where regions overlap, the first one counts
++	AVRegionOfInterest* roi = (AVRegionOfInterest*)sd->data;
++	for (int i = 0; i < base->n_sharp; ++i)
++		roi[i] = (AVRegionOfInterest){
++			.self_size = sizeof(*roi),
++			.top = base->sharp[i].y1,
++			.bottom = base->sharp[i].y2,
++			.left = base->sharp[i].x1,
++			.right = base->sharp[i].x2,
++			.qoffset = { 0, 51 },
++		};
++	roi[n - 1] = (AVRegionOfInterest){
++		.self_size = sizeof(*roi),
++		.bottom = self->height,
++		.right = self->width,
++		.qoffset = { base->soft_delta, 51 },
++	};
++}
++
+ static int h264_encoder__encode(struct h264_encoder_ffmpeg* self,
+ 		AVFrame* frame_in)
+ {
+@@ -464,6 +500,8 @@
+ 	if (rc != 0)
+ 		goto get_frame_failure;
+ 
++	h264_encoder__mark_regions(self, filtered_frame);
++
+ 	rc = avcodec_send_frame(self->codec_ctx, filtered_frame);
+ 	if (rc != 0)
+ 		goto send_frame_failure;
+--- pristine/src/enc/h264/open-h264.c
++++ neatvnc/src/enc/h264/open-h264.c
+@@ -27,11 +27,22 @@
+ #include <fcntl.h>
+ #include <stdlib.h>
+ #include <math.h>
++#include <string.h>
++#include <time.h>
+ 
+ #define OPEN_H264_MAX_CONTEXTS 64
+ 
+ typedef void (*open_h264_ready_fn)(void*);
+ 
++#define SHARPEN_COLS 16
++#define SHARPEN_ROWS 8
++#define SHARPEN_TILES (SHARPEN_COLS * SHARPEN_ROWS)
++#define SHARPEN_TILES_PER_FRAME (SHARPEN_TILES / 4)
++#define SHARPEN_AFTER 100000 // µs
++#define SHARPEN_PAUSE 8000 // µs
++#define SOFT_QP 34
++#define SOFT_MAX_DELTA 24
++
+ struct open_h264_header {
+ 	uint32_t length;
+ 	uint32_t flags;
+@@ -72,6 +83,18 @@
+ 	bool needs_full_reset;
+ 
+ 	struct nvnc_frame_metadata* pending_metadata;
++
++	/* Light while moving, sharp when still: big changes are encoded with a
++	 * coarse quantiser, and tiles that have held still for a moment are
++	 * encoded again with the fine one, a few at a time.
++	 */
++	struct {
++		bool soft[SHARPEN_TILES];
++		uint64_t changed[SHARPEN_TILES]; // µs
++		int n_soft;
++		int tile_width, tile_height;
++		struct pixman_region16 picked;
++	} sharpen;
+ };
+ 
+ enum open_h264_flags {
+@@ -85,6 +108,11 @@
+ 
+ struct encoder_impl encoder_impl_open_h264;
+ 
++static inline int min_int(int a, int b)
++{
++	return a < b ? a : b;
++}
++
+ static inline struct open_h264* open_h264(struct encoder* enc)
+ {
+ 	return (struct open_h264*)enc;
+@@ -222,6 +250,7 @@
+ 		return NULL;
+ 
+ 	encoder_init(&self->parent, &encoder_impl_open_h264);
++	pixman_region_init(&self->sharpen.picked);
+ 
+ 	self->quality = 6;
+ 
+@@ -233,6 +262,7 @@
+ 	struct open_h264* self = open_h264(enc);
+ 	open_h264_destroy_all_contexts(self);
+ 	nvnc_frame_metadata_unref(self->pending_metadata);
++	pixman_region_fini(&self->sharpen.picked);
+ 	free(self);
+ }
+ 
+@@ -262,7 +292,166 @@
+ 	return 0;
+ }
+ 
+-static int open_h264_ctx_encode(struct open_h264_context* self, struct nvnc_frame* fb)
++static uint64_t sharpen_now(void)
++{
++	struct timespec ts = { 0 };
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return ts.tv_sec * 1000000ULL + ts.tv_nsec / 1000ULL;
++}
++
++static int64_t region_area(struct pixman_region16* region)
++{
++	int n = 0;
++	int64_t area = 0;
++	struct pixman_box16* box = pixman_region_rectangles(region, &n);
++	for (int i = 0; i < n; ++i)
++		area += (int64_t)(box[i].x2 - box[i].x1) * (box[i].y2 - box[i].y1);
++	return area;
++}
++
++static struct pixman_box16 sharpen_tile(const struct open_h264* self, int i)
++{
++	int x = i % SHARPEN_COLS * self->sharpen.tile_width;
++	int y = i / SHARPEN_COLS * self->sharpen.tile_height;
++	return (struct pixman_box16){ x, y, x + self->sharpen.tile_width,
++		y + self->sharpen.tile_height };
++}
++
++/* Decides what is encoded sharp in the next frame, and remembers what is not */
++static void open_h264_plan_sharpness(struct open_h264_context* ctx,
++		struct nvnc_frame* fb, struct pixman_region16* damage)
++{
++	struct open_h264* self = ctx->parent;
++	struct h264_encoder* encoder = ctx->encoder;
++	int qp = 51 - round((50.0 / 9.0) * (float)self->quality);
++	int delta = SOFT_QP - qp;
++	if (delta > SOFT_MAX_DELTA)
++		delta = SOFT_MAX_DELTA;
++
++	encoder->soft_delta = 0;
++	encoder->n_sharp = 0;
++
++	// More than one display: as before, everything sharp at once
++	if (delta < 4 || self->n_contexts != 1) {
++		memset(self->sharpen.soft, 0, sizeof(self->sharpen.soft));
++		self->sharpen.n_soft = 0;
++		pixman_region_clear(&self->sharpen.picked);
++		return;
++	}
++
++	// Macroblocks are 16 pixels wide and high
++	self->sharpen.tile_width = (fb->width / SHARPEN_COLS + 15) / 16 * 16;
++	self->sharpen.tile_height = (fb->height / SHARPEN_ROWS + 15) / 16 * 16;
++	while (self->sharpen.tile_width * SHARPEN_COLS < fb->width)
++		self->sharpen.tile_width += 16;
++	while (self->sharpen.tile_height * SHARPEN_ROWS < fb->height)
++		self->sharpen.tile_height += 16;
++
++	struct pixman_region16 fresh, sharp;
++	pixman_region_init(&fresh);
++	pixman_region_init(&sharp);
++
++	bool is_key = encoder->next_frame_should_be_keyframe;
++	if (is_key) {
++		pixman_region_union_rect(&fresh, &fresh, 0, 0, fb->width,
++				fb->height);
++		pixman_region_clear(&self->sharpen.picked);
++	} else {
++		pixman_region_subtract(&fresh, damage, &self->sharpen.picked);
++	}
++
++	// An eighth of the screen: a menu or a line of text stays sharp at once
++	bool is_big = region_area(&fresh) * 8 > (int64_t)fb->width * fb->height;
++	uint64_t now = sharpen_now();
++
++	self->sharpen.n_soft = 0;
++	for (int i = 0; i < SHARPEN_TILES; ++i) {
++		struct pixman_box16 tile = sharpen_tile(self, i);
++		if (pixman_region_contains_rectangle(&self->sharpen.picked,
++					&tile) == PIXMAN_REGION_IN)
++			self->sharpen.soft[i] = false;
++
++		if (pixman_region_contains_rectangle(&fresh, &tile)
++				!= PIXMAN_REGION_OUT) {
++			self->sharpen.changed[i] = now;
++			if (is_big)
++				self->sharpen.soft[i] = true;
++		}
++		self->sharpen.n_soft += self->sharpen.soft[i];
++	}
++
++	pixman_region_copy(&sharp, &self->sharpen.picked);
++	pixman_region_clear(&self->sharpen.picked);
++	if (!is_big)
++		pixman_region_union(&sharp, &sharp, &fresh);
++
++	int n = 0;
++	struct pixman_box16* box = pixman_region_rectangles(&sharp, &n);
++	if (n > H264_MAX_SHARP) {
++		box = pixman_region_extents(&sharp);
++		n = 1;
++	}
++	for (int i = 0; i < n; ++i)
++		encoder->sharp[i] = (struct pixman_box16){
++			box[i].x1 / 16 * 16, box[i].y1 / 16 * 16,
++			min_int((box[i].x2 + 15) / 16 * 16, fb->width),
++			min_int((box[i].y2 + 15) / 16 * 16, fb->height),
++		};
++	encoder->n_sharp = n;
++	encoder->soft_delta = delta;
++
++	pixman_region_fini(&fresh);
++	pixman_region_fini(&sharp);
++}
++
++/* µs until some part of the picture can be made sharp, -1 if all of it is */
++int64_t open_h264_sharpen_delay(const struct encoder* enc)
++{
++	if (enc->impl != &encoder_impl_open_h264)
++		return -1;
++	const struct open_h264* self = (const struct open_h264*)enc;
++	if (self->sharpen.n_soft == 0)
++		return -1;
++
++	uint64_t now = sharpen_now();
++	int64_t delay = SHARPEN_AFTER;
++	for (int i = 0; i < SHARPEN_TILES; ++i) {
++		if (!self->sharpen.soft[i])
++			continue;
++		int64_t left = (int64_t)(self->sharpen.changed[i]
++				+ SHARPEN_AFTER) - (int64_t)now;
++		if (left < delay)
++			delay = left;
++	}
++	return delay < SHARPEN_PAUSE ? SHARPEN_PAUSE : delay;
++}
++
++/* Picks the parts to be made sharp in the next frame and adds them to damage */
++bool open_h264_sharpen_pick(struct encoder* enc, struct pixman_region16* damage)
++{
++	if (enc->impl != &encoder_impl_open_h264)
++		return false;
++	struct open_h264* self = open_h264(enc);
++	struct pixman_region16* picked = &self->sharpen.picked;
++	uint64_t now = sharpen_now();
++
++	pixman_region_clear(picked);
++	for (int i = 0, n = 0; i < SHARPEN_TILES
++			&& n < SHARPEN_TILES_PER_FRAME; ++i) {
++		if (!self->sharpen.soft[i] || now < self->sharpen.changed[i]
++				+ SHARPEN_AFTER)
++			continue;
++		struct pixman_box16 tile = sharpen_tile(self, i);
++		pixman_region_union_rect(picked, picked, tile.x1, tile.y1,
++				tile.x2 - tile.x1, tile.y2 - tile.y1);
++		++n;
++	}
++	pixman_region_union(damage, damage, picked);
++	return pixman_region_not_empty(picked);
++}
++
++static int open_h264_ctx_encode(struct open_h264_context* self, struct nvnc_frame* fb,
++		struct pixman_region16* damage)
+ {
+ 	DTRACE_PROBE1(neatvnc, open_h264_encode, fb->pts);
+ 
+@@ -275,6 +464,8 @@
+ 
+ 	assert(self->width && self->height);
+ 
++	open_h264_plan_sharpness(self, fb, damage);
++
+ 	// TODO: encoder_feed should return an error code
+ 	h264_encoder_feed(self->encoder, fb);
+ 	return 0;
+@@ -336,8 +527,6 @@
+ 		struct nvnc_composite_fb* composite,
+ 		struct pixman_region16* damage)
+ {
+-	(void)damage;
+-
+ 	struct open_h264* self = open_h264(enc);
+ 
+ 	assert(self->frame_barrier == 0);
+@@ -363,7 +552,7 @@
+ 		struct open_h264_context* ctx =
+ 			open_h264_get_context(self, fb->x_off, fb->y_off);
+ 
+-		int rc = open_h264_ctx_encode(ctx, fb);
++		int rc = open_h264_ctx_encode(ctx, fb, damage);
+ 		nvnc_assert(rc == 0, "Failed to encode frame");
+ 
+ 		self->frame_barrier++;
+--- pristine/src/server.c
++++ neatvnc/src/server.c
+@@ -99,6 +99,9 @@
+ static const char* encoding_to_string(enum rfb_encodings encoding);
+ static bool client_send_led_state(struct nvnc_client* client);
+ static void process_pending_fence(struct nvnc_client* client);
++#ifdef ENABLE_OPEN_H264
++static void on_sharpen(struct aml_timer* timer);
++#endif
+ 
+ #if defined(PROJECT_VERSION)
+ EXPORT const char nvnc_version[] = PROJECT_VERSION;
+@@ -184,6 +187,12 @@
+ 		client->handshake_timer = NULL;
+ 	}
+ 
++	if (client->sharpen_timer) {
++		aml_stop(aml_get_default(), client->sharpen_timer);
++		aml_timer_unref(client->sharpen_timer);
++		client->sharpen_timer = NULL;
++	}
++
+ 	weakref_subject_deinit(&client->weakref);
+ 
+ 	nvnc_log(NVNC_LOG_INFO, "Closing client connection %p", client);
+@@ -1186,11 +1195,11 @@
+ 	if (!client_has_damage(client))
+ 		return;
+ 
+-	int bandwidth = bwe_get_estimate(client->bwe);
+-	if (bandwidth != 0) {
++	double bandwidth = bwe_get_estimate(client->bwe);
++	if (bandwidth > 0) {
+ 		double max_delay = 33.333e-3;
+-		int max_inflight = round(bandwidth *
+-				(max_delay + client->min_rtt * 1e-6));
++		double max_inflight = bandwidth *
++				(max_delay + client->min_rtt * 1e-6);
+ 
+ 		// If there is already more data inflight than the link can
+ 		// handle, let's not put more load on it:
+@@ -2460,6 +2469,10 @@
+ 	assert(client->handshake_timer);
+ 	aml_start(aml_get_default(), client->handshake_timer);
+ 
++#ifdef ENABLE_OPEN_H264
++	client->sharpen_timer = aml_timer_new(0, on_sharpen, client, NULL);
++#endif
++
+ 	return;
+ 
+ payload_failure:
+@@ -2879,12 +2892,47 @@
+ 	complete_fb_update(client);
+ }
+ 
++#ifdef ENABLE_OPEN_H264
++int64_t open_h264_sharpen_delay(const struct encoder* enc);
++bool open_h264_sharpen_pick(struct encoder* enc, struct pixman_region16* damage);
++
++static void schedule_sharpening(struct nvnc_client* client)
++{
++	int64_t delay = client->encoder ?
++		open_h264_sharpen_delay(client->encoder) : -1;
++	if (delay < 0 || !client->sharpen_timer || aml_is_started(
++				aml_get_default(), client->sharpen_timer))
++		return;
++	aml_set_duration(client->sharpen_timer, delay);
++	aml_start(aml_get_default(), client->sharpen_timer);
++}
++
++static void on_sharpen(struct aml_timer* timer)
++{
++	struct nvnc_client* client = aml_timer_get_userdata(timer);
++	aml_stop(aml_get_default(), timer);
++
++	// A frame is on its way: finishing it gets us back here
++	if (client->is_updating || !client->encoder)
++		return;
++
++	// If the line is busy, the picked parts wait in the client's damage
++	if (open_h264_sharpen_pick(client->encoder, &client->damage))
++		process_fb_update_requests(client);
++	if (!client->is_updating)
++		schedule_sharpening(client);
++}
++#endif
++
+ static void on_encode_frame_done(struct encoder* encoder,
+ 		struct encoded_frame* result)
+ {
+ 	struct nvnc_client* client = encoder->userdata;
+ 	client->encoder->on_done = NULL;
+ 	client->encoder->userdata = NULL;
++#ifdef ENABLE_OPEN_H264
++	schedule_sharpening(client);
++#endif
+ 	finish_fb_update(client, result);
+ }
+ 

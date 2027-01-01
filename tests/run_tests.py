@@ -5,9 +5,11 @@ from pathlib import Path
 import aiohttp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOG = os.path.join(HERE, "rfb.log")
-CLIP = os.path.join(HERE, "clip.txt")
-BASE = "http://127.0.0.1:6091"
+WORK = os.environ.get("RD_FAKE_DIR", HERE)
+LOG = os.path.join(WORK, "rfb.log")
+CLIP = os.path.join(WORK, "clip.txt")
+BASE = "http://127.0.0.1:" + os.environ.get("RD_TEST_PORT", "6091")
+DEBUG = "http://127.0.0.1:" + os.environ.get("RD_TEST_DEBUG", "9333")
 PASSWORD = "crd-test-pass-1"
 IPHONE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 "
              "(KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1")
@@ -1713,8 +1715,8 @@ async def video_tests(cdp):
       Real.prototype.configure = keep; d.close();
       return { avc, vp8: vp8 === undefined, cls: document.body.classList.contains('rd-video') }; })()""")
     check("video: the decoder is told the colours of H.264, and of nothing else",
-          r["avc"] == {"primaries": "bt709", "transfer": "bt709", "matrix": "bt709", "fullRange": False} and r["vp8"], str(r))
-    check("video: no colour correction while still pictures come", r["cls"] is False, str(r))
+          r["avc"] == {"primaries": "bt709", "transfer": "iec61966-2-1", "matrix": "bt709", "fullRange": False} and r["vp8"], str(r))
+    check("video: the page is not marked while still pictures come", r["cls"] is False, str(r))
     broken = """(() => { const d = new VideoDecoder({ output() {}, error() {} });
       d.configure({ codec: 'avc1.424033', codedWidth: 64, codedHeight: 64 });
       d.decode(new EncodedVideoChunk({ type: 'key', timestamp: 0, data: new Uint8Array([0,0,0,1,0x65,1,2,3,4,5,6,7,8]) })); return true; })()"""
@@ -1743,6 +1745,44 @@ async def video_tests(cdp):
         async with s.ws_connect(BASE + "/websockify", protocols=("binary",), compress=15) as ws:
             ext = ws._response.headers.get("Sec-WebSocket-Extensions", "")
     check("video: the bridge sends the picture uncompressed", "deflate" not in ext, ext)
+
+
+async def quick_tests(cdp):
+    """12/31: the page keeps its files (versioned addresses, all modules named up front), and bugs found on the way."""
+    r = await cdp.js("""(async () => {
+      const page = await (await fetch('/vnc.html', { cache: 'no-store' })).text();
+      const map = JSON.parse(page.match(/<script type="importmap">(.*?)<\\/script>/)[1]).imports;
+      const head = async (u) => { const a = await fetch(u, { cache: 'no-store' }); return [a.status, a.headers.get('cache-control'), a.headers.get('content-encoding')]; };
+      return { n: Object.keys(map).length, pre: (page.match(/rel="modulepreload"/g) || []).length, first: page.indexOf('importmap') < page.indexOf('modulepreload'),
+        kept: await head(map['/core/rfb.js']), ours: await head(map['/rd/main.js']), old: await head('/rd/main.js?v=old'), plain: await head('/rd/main.js'),
+        same: (await import('/core/rfb.js')).default === __rd.RFB && (await import('/app/ui.js')).default === __rd.UI,
+        settings: !/fetch\\('\\.\\/(defaults|mandatory)/.test(page) }; })()""")
+    check("quick: every module is named up front, with its version", r["n"] > 50 and r["pre"] == r["n"] and r["first"] and r["settings"], str(r))
+    check("quick: the browser may keep a file of this version, and no other", "immutable" in r["kept"][1] and "immutable" in r["ours"][1]
+          and r["old"][1] == "no-store" and r["plain"][1] == "no-store" and r["kept"][2] == "gzip", str(r))
+    check("quick: every module exists only once", r["same"] is True, str(r))
+    async with aiohttp.ClientSession() as s:
+        a = await s.get(BASE + "/rd/main.js?v=1")
+        b = await s.get(BASE + "/core/rfb.js?v=1", allow_redirects=False)
+        check("quick: no file without a login", a.status == 403 and b.status == 302, f"{a.status} {b.status}")
+    sys.path.insert(0, os.path.dirname(HERE))
+    import webvnc as w
+    n = w.clean_filename("ж" * 180 + ".pdf")
+    check("files: a long Cyrillic name fits and keeps its ending", len(n.encode()) <= 200 and n.endswith("ж.pdf") and w.clean_filename("a.txt") == "a.txt", n)
+    # many guesses at the same moment: no more than five are looked at
+    asked = []
+
+    class Guess:
+        async def post(self):
+            return {"password": "wrong"}
+    keep, naps = w.check_password, w.asyncio.sleep
+    w.check_password = lambda pw: asked.append(pw) or False
+    w.asyncio.sleep = lambda t: naps(0)
+    try:
+        codes = [x.status for x in await asyncio.gather(*(w.login_post(Guess()) for _ in range(30)))]
+    finally:
+        w.check_password, w.asyncio.sleep = keep, naps
+    check("login: thirty guesses at once, five are looked at, the rest are locked out", len(asked) == 5 and codes.count(401) == 4 and codes.count(429) == 26, f"{len(asked)} {codes}")
 
 
 async def polish_tests(cdp):
@@ -1881,9 +1921,9 @@ async def session_cookies(cdp):
 
 async def main():
     async with aiohttp.ClientSession() as s:
-        tabs = [t for t in await (await s.get("http://127.0.0.1:9333/json")).json() if t["type"] == "page"]
+        tabs = [t for t in await (await s.get(DEBUG + "/json")).json() if t["type"] == "page"]
         for extra in tabs[1:]:          # one page only: a second one would race for the fake clipboard
-            await s.get("http://127.0.0.1:9333/json/close/" + extra["id"])
+            await s.get(DEBUG + "/json/close/" + extra["id"])
         page = tabs[0]
         async with s.ws_connect(page["webSocketDebuggerUrl"], max_msg_size=0) as ws:
             cdp = CDP(ws)
@@ -1904,7 +1944,7 @@ async def main():
                 for group in (extra_phone_tests, bugfix_phone_tests, view_tests, keyboard_bar_tests, ios_keyboard_tests,
                               arrow_pad_tests, tab_tests, mouse_tests, bugfix_mouse_tests, desktop_zoom_tests,
                               file_tests, audio_tests, cursor_tests, privacy_tests, background_pause_tests,
-                              video_tests, polish_tests):
+                              video_tests, quick_tests, polish_tests):
                     if not only or group.__name__ in only:
                         await cdp.call("Page.bringToFront")
                         await group(cdp)

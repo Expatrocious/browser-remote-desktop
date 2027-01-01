@@ -56,6 +56,11 @@ if [ ! -f "$DEST/novnc/core/rfb.js" ]; then
   tar -xzf "$tmp/novnc.tar.gz" -C "$DEST/novnc" --strip-components=1
 fi
 
+# The screen as video needs a repaired copy of one library (see neatvnc/build.sh). Without it: still pictures.
+if [ ! -f "$DEST/lib/neatvnc-1.0.3/libneatvnc.so.1" ] && [[ "$(readlink -f /usr/lib/libneatvnc.so.1 2>/dev/null)" == *.so.1.0.3 ]]; then
+  "$SRC/neatvnc/build.sh" || echo "The repaired neatvnc was not built; the remote desktop sends still pictures."
+fi
+
 mkdir -p "$BIN" "$UNITS"
 install -m 755 "$SRC/bin/remote-desktop-password" "$SRC/bin/remote-desktop-publish" "$BIN/"
 install -m 644 "$SRC/systemd/webvnc.service" "$SRC/systemd/wayvnc.service" "$UNITS/"

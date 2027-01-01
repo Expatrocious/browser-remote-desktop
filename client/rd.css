@@ -59,11 +59,6 @@ body { background: var(--rd-page); }
    the desktop that is on screen into this window-sized canvas, at the screen's pixel density.
    noVNC's own canvas stays in the page, unscaled and invisible, as the source. */
 #rd-view { position: fixed; left: 0; top: 0; z-index: 4; pointer-events: none; }
-/* Video from neatvnc 1.0.3 on an AMD chip has its colours squeezed into 16..235 twice, and a decoder undoes that
-   once: black is 16 and white 235. These two stretch 16..235 to 0..255 exactly. If black ever looks crushed after
-   an update of wayvnc or neatvnc, they fixed it there and this line has to go. */
-body.rd-video #rd-view, body.rd-video #rd-map canvas { filter: brightness(1.016) contrast(1.1461); }
-
 /* ---------- input layer, cursor, press ring ---------- */
 #rd-layer { position: fixed; inset: 0; z-index: 5; touch-action: none; display: none;
   -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: none; }

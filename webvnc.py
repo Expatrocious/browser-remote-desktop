@@ -8,7 +8,7 @@
 - 5 wrong passwords lock logins for 15 minutes. Sessions last 12 hours.
 - /websockify pipes the browser's WebSocket to wayvnc's private unix socket.
 """
-import asyncio, base64, hashlib, hmac, html, json, math, os, re, secrets, shutil, struct, time, zlib
+import asyncio, base64, gzip, hashlib, hmac, html, json, math, os, posixpath, re, secrets, shutil, struct, sys, time, zlib
 from pathlib import Path
 from aiohttp import web, WSMsgType
 
@@ -32,6 +32,7 @@ COOKIE = "rd_session"
 
 sessions = {}          # token -> expiry
 fails = {"count": 0, "locked_until": 0.0}
+login_lock = asyncio.Lock()
 
 
 def check_password(pw: str) -> bool:
@@ -183,16 +184,19 @@ async def login_post(request):
         return login_page(f"Too many wrong passwords. Try again in {mins} min.", 429)
     data = await request.post()
     pw = str(data.get("password", ""))[:256]
-    ok = await asyncio.get_running_loop().run_in_executor(None, check_password, pw)
-    if not ok:
-        fails["count"] += 1
-        await asyncio.sleep(1)
-        if fails["count"] >= MAX_FAILS:
-            fails["count"] = 0
-            fails["locked_until"] = time.time() + LOCK_SECS
+    async with login_lock:        # one at a time, or a hundred guesses sent at once would all be checked
+        if fails["locked_until"] > time.time():
             return login_page("Too many wrong passwords. Locked for 15 min.", 429)
-        return login_page("Wrong password.", 401)
-    fails["count"] = 0
+        ok = await asyncio.get_running_loop().run_in_executor(None, check_password, pw)
+        if not ok:
+            fails["count"] += 1
+            await asyncio.sleep(1)
+            if fails["count"] >= MAX_FAILS:
+                fails["count"] = 0
+                fails["locked_until"] = time.time() + LOCK_SECS
+                return login_page("Too many wrong passwords. Locked for 15 min.", 429)
+            return login_page("Wrong password.", 401)
+        fails["count"] = 0
     tok = secrets.token_urlsafe(32)
     sessions[tok] = time.time() + SESSION_TTL
     resp = web.HTTPFound("/")
@@ -262,6 +266,76 @@ async def public_icon(request):
     return web.FileResponse(path, headers={"Cache-Control": "public, max-age=86400"})
 
 
+# ---------------------------------------------------------------------------
+# Opening the page quickly from far away. The page is about 100 small files, and a file only asks for
+# the next ones once it has arrived: 2.4 s over a line 120 ms away, every time. So vnc.html now names
+# all modules up front (modulepreload), and every address carries the file's version (?v=), which lets
+# the browser keep the file until it changes here. An import map makes the modules ask for each other
+# by these addresses; a browser without import maps works as before.
+_assets = {}             # path -> (version, body, gzipped body, modules it imports)
+IMPORTS = re.compile(rb"""^\s*(?:import|export)\b[^'"`;()]*?['"](\.{1,2}/[^'"]+|/[^'"]+)['"]""", re.M)
+IMMUTABLE = "private, max-age=31536000, immutable"
+
+
+def asset(path: Path):
+    st = path.stat()
+    version = f"{st.st_mtime_ns:x}-{st.st_size:x}"
+    have = _assets.get(path)
+    if not have or have[0] != version:
+        body = path.read_bytes()
+        have = _assets[path] = (version, body, gzip.compress(body, 6),
+                                [m.decode() for m in IMPORTS.findall(body)] if path.suffix == ".js" else [])
+    return have
+
+
+def asset_path(url: str):
+    """The file behind an address of the page's own code (/rd/... is the client, the rest noVNC)."""
+    base, rel = (CLIENT, url[4:]) if url.startswith("/rd/") else (NOVNC, url.lstrip("/"))
+    target = (base / rel).resolve()
+    return target if base.resolve() in target.parents and target.is_file() else None
+
+
+def module_graph(roots):
+    """Every module reachable from these addresses, as {address: address with version}."""
+    found, todo = {}, list(roots)
+    while todo:
+        url = todo.pop()
+        path = None if url in found else asset_path(url)
+        if not path:
+            continue
+        version, _, _, imports = asset(path)
+        found[url] = f"{url}?v={version}"
+        todo += [posixpath.normpath(posixpath.join(posixpath.dirname(url), i)) for i in imports]
+    return found
+
+
+def asset_response(request, path: Path, content_type):
+    version, body, packed, _ = asset(path)
+    keep = request.query.get("v") == version
+    headers = {"Cache-Control": IMMUTABLE if keep else "no-store", "Vary": "Accept-Encoding"}
+    if "gzip" in request.headers.get("Accept-Encoding", "") and len(packed) < len(body):
+        headers["Content-Encoding"], body = "gzip", packed
+    return web.Response(body=body, content_type=content_type, headers=headers)
+
+
+def quick_page(page: str) -> str:
+    """vnc.html with versioned addresses, the list of modules, and the two settings files built in."""
+    def versioned(m):
+        path = asset_path("/" + m.group(2).lstrip("/"))
+        return f'{m.group(1)}{m.group(2)}?v={asset(path)[0]}"' if path else m.group(0)
+    page = re.sub(r'((?:href|src)=")(/?(?:app|rd|core|vendor)/[^"?]+\.(?:js|css))"', versioned, page)
+    for name in ("defaults", "mandatory"):
+        try:
+            text = json.dumps(json.loads((NOVNC / f"{name}.json").read_text()))
+        except (OSError, ValueError):
+            continue
+        page = page.replace(f"await fetch('./{name}.json')", f"new Response({json.dumps(text)})".replace("<", "\\u003c"), 1)
+    graph = module_graph(("/app/ui.js", "/app/error-handler.js", "/core/util/logging.js", "/rd/main.js"))
+    head = ('<script type="importmap">' + json.dumps({"imports": graph}) + "</script>"
+            + "".join(f'<link rel="modulepreload" href="{u}">' for u in graph.values()))
+    return re.sub(r"(<head[^>]*>)", lambda m: m.group(1) + head, page, count=1)
+
+
 async def client_file(request):
     if not valid_session(request):
         raise web.HTTPForbidden()
@@ -271,8 +345,7 @@ async def client_file(request):
     target = (CLIENT / rel).resolve()
     if CLIENT.resolve() not in target.parents or not target.is_file() or target.suffix not in CLIENT_TYPES:
         raise web.HTTPNotFound()
-    return web.Response(body=target.read_bytes(), content_type=CLIENT_TYPES[target.suffix],
-                        headers={"Cache-Control": "no-store"})
+    return asset_response(request, target, CLIENT_TYPES[target.suffix])
 
 
 async def novnc_package(request):
@@ -821,7 +894,13 @@ async def files_download(request):
 def clean_filename(name: str) -> str:
     name = name.replace("\\", "/").split("/")[-1]
     name = "".join(c for c in name if ord(c) >= 32 and c not in '<>:"|?*').strip().lstrip(".")
-    return (name or "upload")[:200]
+    name = name or "upload"
+    # a file system allows 255 bytes, and a Cyrillic letter is two: shorten the name, keep the ending
+    stem, dot, ext = name.rpartition(".")
+    if not dot or len(ext.encode()) > 20:
+        stem, dot, ext = name, "", ""
+    room = 200 - len((dot + ext).encode())
+    return stem.encode()[:room].decode(errors="ignore").rstrip() + dot + ext
 
 
 def unique_path(folder: Path, name: str) -> Path:
@@ -839,8 +918,9 @@ def unique_path(folder: Path, name: str) -> Path:
 async def files_upload(request):
     require_write_request(request)
     folder = safe_path(request.query.get("dir", "Downloads"), must_exist=False)
-    folder.mkdir(parents=True, exist_ok=True)
-    if not folder.is_dir():
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+    except OSError:               # a file with this name, or no access
         raise web.HTTPBadRequest(text="not a folder")
     reader = await request.multipart()
     saved, total = [], 0
@@ -880,11 +960,8 @@ async def files_upload(request):
 
 
 async def wayvncctl(*args):
-    proc = await asyncio.create_subprocess_exec(
-        "wayvncctl", "-S", str(WAYVNC_CTL), "-j", *args,
-        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
-    out, _ = await asyncio.wait_for(proc.communicate(), 5)
-    if proc.returncode != 0:
+    code, out = await run("wayvncctl", "-S", str(WAYVNC_CTL), "-j", *args, timeout=5)
+    if code != 0:
         raise OSError(f"wayvncctl {args[0]} failed")
     return json.loads(out or b"null")
 
@@ -940,7 +1017,7 @@ async def displays_set(request):
         if name not in names:
             raise web.HTTPBadRequest(text="unknown output")
         await wayvncctl("output-set", name)
-    except (OSError, ValueError, asyncio.TimeoutError):
+    except (OSError, ValueError, AttributeError, asyncio.TimeoutError):
         return web.json_response({"ok": False}, status=503)
     return web.json_response({"ok": True})
 
@@ -981,7 +1058,7 @@ async def privacy_post(request):
         raise web.HTTPNotFound(text="privacy mode is not installed")
     try:
         action = str((await request.json()).get("action", ""))
-    except ValueError:
+    except (ValueError, AttributeError):
         raise web.HTTPBadRequest(text="bad body")
     commands = {
         "on": ("on", "--keep"),          # stay on after the phone disconnects
@@ -1193,8 +1270,14 @@ async def static(request):
         page = target.read_text()
         page = page.replace('content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"',
                             'content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"', 1)
-        page = page.replace("</head>", pwa_tags() + CLIENT_TAGS + "</head>", 1)
-        return web.Response(text=page, content_type="text/html")
+        page = quick_page(page.replace("</head>", pwa_tags() + CLIENT_TAGS + "</head>", 1))
+        resp = web.Response(text=page, content_type="text/html")
+        resp.enable_compression()
+        return resp
+    if target.suffix in (".js", ".css"):
+        return asset_response(request, target, CLIENT_TYPES[target.suffix])
+    if target.suffix in (".svg", ".png", ".woff", ".woff2", ".ttf", ".mp3", ".oga"):
+        return web.FileResponse(target, headers={"Cache-Control": "private, max-age=86400"})
     return web.FileResponse(target)
 
 
@@ -1310,6 +1393,9 @@ def main():
         web.post("/api/privacy", privacy_post),
         web.get("/{path:.+}", static),
     ])
+    # working out the cursor's shape is plain arithmetic in a second thread: with Python's usual 5 ms
+    # turns a picture waited 18 ms for it, like this 2.5 ms
+    sys.setswitchinterval(0.0003)
     web.run_app(app, host=HOST, port=PORT, access_log=None, print=None)
 
 
