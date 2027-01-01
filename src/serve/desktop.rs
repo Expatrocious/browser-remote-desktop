@@ -1,0 +1,169 @@
+//! What the page can ask of the desktop besides its picture: monitors, the privacy screen, all windows at once.
+
+use crate::hypr;
+use crate::screen::desk::State;
+use crate::session;
+use anyhow::{Context as _, Result, bail};
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+
+/// Runs a helper program where the desktop is. Its output, whatever it ends with.
+async fn run(program: &Path, args: &[&str], seconds: u64, extra: &[(&str, &str)]) -> Result<(bool, String)> {
+    let mut c = tokio::process::Command::new(program);
+    c.args(args).envs(session::about()).envs(extra.iter().copied()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(seconds), c.spawn()?.wait_with_output()).await.context("it took too long")??;
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).trim().to_owned()))
+}
+
+fn runs(p: &Path) -> bool {
+    p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+
+fn from_env(name: &str, usual: impl FnOnce() -> PathBuf) -> PathBuf {
+    std::env::var_os(name).map(PathBuf::from).unwrap_or_else(usual)
+}
+
+fn json_file(p: &Path) -> Value {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
+}
+
+/// With the privacy screen on, the real monitors show a cover. What can be looked at then is a private copy of each.
+pub const COPY: &str = "PRIVACY-";
+
+/// The monitors to choose from, in the order they stand on the desk.
+pub async fn monitors(s: &State) -> Value {
+    let private = privacy_on();
+    let mut all: Vec<_> = s.monitors.iter().filter(|m| m.name.starts_with(COPY) == private).collect();
+    let place = |name: &str| s.monitors.iter().find(|m| m.name == name).map_or((i32::MAX, 0), |m| m.at);
+    all.sort_by_key(|m| place(m.name.strip_prefix(COPY).unwrap_or(&m.name)));
+    let all: Vec<Value> = all.iter().map(|m| {
+        let label = m.name.strip_prefix(COPY).unwrap_or(&m.name);
+        let what = if private { format!("Private copy of {label}") } else { m.description.clone() };
+        json!({ "name": m.name, "label": label, "description": what, "w": m.size.0, "h": m.size.1 })
+    }).collect();
+    json!({ "k": "monitors", "all": all, "now": s.watching, "privacy": private })
+}
+
+fn privacy_program() -> PathBuf {
+    from_env("RD_PRIVACY", || session::home().join(".local/bin/privacy-mode"))
+}
+
+fn privacy_state() -> Value {
+    json_file(&from_env("RD_PRIVACY_STATE", || session::runtime_dir().join("privacy-mode/state.json")))
+}
+
+pub fn privacy_on() -> bool {
+    privacy_state()["on"].as_bool().unwrap_or(false)
+}
+
+pub fn privacy() -> Value {
+    let s = privacy_state();
+    let on = s["on"].as_bool().unwrap_or(false);
+    let usual = || json_file(&from_env("RD_PRIVACY_CONFIG", || session::home().join(".config/screensaver/config.json")))["privacy"]["keep"].as_bool().unwrap_or(false);
+    json!({ "k": "privacy", "available": runs(&privacy_program()), "on": on, "keep": if on { s["keep"].as_bool().unwrap_or(false) } else { usual() } })
+}
+
+/// Turns the privacy screen on or off. Kept on, it stays when everybody has disconnected.
+pub async fn set_privacy(action: &str) -> Result<()> {
+    let args: &[&str] = match action {
+        "on" => &["on", "--keep"],
+        "on-timed" => &["on"],
+        "off" => &["off", "--lock"],            // lifts the cover but leaves the screen locked
+        "off-unlocked" => &["off"],
+        "keep-on" => &["keep", "on"],
+        "keep-off" => &["keep", "off"],
+        _ => bail!("unknown action"),
+    };
+    let p = privacy_program();
+    if !runs(&p) {
+        bail!("the privacy screen is not installed");
+    }
+    let (fine, said) = run(&p, args, 45, &[]).await?;
+    if !fine {
+        let said: String = said.chars().take(200).collect();
+        bail!("{}", if said.is_empty() { "the privacy screen did not work".into() } else { said });
+    }
+    Ok(())
+}
+
+/// Who shows all windows at once here. A desktop with an overview of its own brings a program that speaks for it: it is
+/// called with "open", "close" or "state", and "state" prints open or closed. Otherwise ours does it, with Quickshell.
+enum Overview {
+    Own(PathBuf),
+    Ours(PathBuf),
+}
+
+fn quickshell() -> PathBuf {
+    from_env("RD_QS", || PathBuf::from("qs"))
+}
+
+async fn who_shows_windows() -> Option<(Overview, bool)> {
+    let own = from_env("RD_OVERVIEW", || session::home().join(".config/remote-desktop/overview"));
+    if runs(&own) && let Ok((true, said)) = run(&own, &["state"], 3, &[]).await && ["open", "closed"].contains(&&*said) {
+        return Some((Overview::Own(own), said == "open"));
+    }
+    let places = match std::env::var_os("RD_OVERVIEW_QML") {
+        Some(p) => vec![PathBuf::from(p)],
+        None => vec![session::home().join(".config/show-all-windows/shell.qml"), session::home().join(".local/share/remote-desktop/overview/shell.qml")],
+    };
+    let qml = places.into_iter().find(|p| p.is_file())?;
+    let (_, said) = run(&quickshell(), &["list", "--json", "-p", qml.to_str()?], 3, &[]).await.ok()?;
+    let open = serde_json::from_str::<Value>(&said).is_ok_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
+    Some((Overview::Ours(qml), open))
+}
+
+pub async fn overview() -> Value {
+    let who = who_shows_windows().await;
+    json!({ "k": "overview", "available": who.is_some(), "open": who.is_some_and(|w| w.1) })
+}
+
+/// Opens or closes it. Comes back when that is done.
+pub async fn set_overview(open: bool) -> Result<()> {
+    let (who, is) = who_shows_windows().await.context("nothing here can show all windows")?;
+    if is == open {
+        return Ok(());
+    }
+    match &who {
+        Overview::Own(p) => {
+            run(p, &[if open { "open" } else { "close" }], 5, &[]).await?;
+        }
+        Overview::Ours(qml) if open => {
+            let args = ["-f", quickshell().to_str().unwrap_or("qs"), "-p", qml.to_str().context("an odd path")?].map(str::to_owned);
+            // tiles as big as the screen allows: they are for fingers
+            tokio::process::Command::new("setsid").args(args).envs(session::about()).env("SHOW_ALL_WINDOWS_TOUCH", "1")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().await?;
+        }
+        Overview::Ours(qml) => {
+            run(&quickshell(), &["kill", "-p", qml.to_str().context("an odd path")?], 3, &[]).await?;
+        }
+    }
+    for _ in 0..30 {
+        if who_shows_windows().await.is_some_and(|w| w.1 == open) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    bail!("it did not answer")
+}
+
+/// The window in front, as a part of the monitor that is looked at (all of 1 in each direction).
+pub async fn window(watching: Option<&str>) -> Value {
+    let found = async {
+        let (w, all) = (hypr::ask("activewindow").await?, hypr::ask("monitors").await?);
+        let m = all.as_array().into_iter().flatten().find(|m| m["name"].as_str() == watching).context("no such monitor")?.clone();
+        if w["address"].as_str().is_none_or(str::is_empty) || w["monitor"] != m["id"] {
+            bail!("nothing is in front there");
+        }
+        let f = |v: &Value| v.as_f64().unwrap_or(0.0);
+        let scale = f(&m["scale"]).max(0.1);
+        let turned = f(&m["transform"]) as i64 % 2 == 1;
+        let (a, b) = (f(&m["width"]) / scale, f(&m["height"]) / scale);
+        let (mw, mh) = if turned { (b, a) } else { (a, b) };
+        Ok::<_, anyhow::Error>(json!({ "k": "window", "x": (f(&w["at"][0]) - f(&m["x"])) / mw, "y": (f(&w["at"][1]) - f(&m["y"])) / mh,
+            "w": f(&w["size"][0]) / mw, "h": f(&w["size"][1]) / mh }))
+    };
+    found.await.unwrap_or_else(|_| json!({ "k": "window" }))
+}

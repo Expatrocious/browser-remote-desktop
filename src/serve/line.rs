@@ -7,6 +7,8 @@ use std::collections::VecDeque;
 pub const PIECE: usize = 8 * 1024;
 /// Making a picture takes about this long: so much before the line is free it can begin.
 const LEAD: f64 = 5.0;
+/// With more pictures than this waiting to be unpacked, the device is what is slow, not the line.
+const MANY: u8 = 3;
 
 struct Flight {
     /// everything sent up to and with this picture
@@ -29,6 +31,8 @@ pub struct Line {
     turned: f64,
     samples: VecDeque<(f64, f64)>,
     eased: f64,
+    /// pictures that are there but not shown yet
+    behind: u8,
 }
 
 /// What the browser says about a picture that is there.
@@ -47,7 +51,7 @@ impl Line {
         let rate = hint.filter(|r| r.is_finite()).map_or(3000.0, |r| (r as f64 * 0.8).clamp(150.0, 20_000.0));
         Line {
             rate, sent: 0, there: 0, busy: 0.0, flights: VecDeque::new(), trips: (f64::MAX, f64::MAX), turned: 0.0,
-            samples: VecDeque::new(), eased: 0.0,
+            samples: VecDeque::new(), eased: 0.0, behind: 0,
         }
     }
 
@@ -131,9 +135,14 @@ impl Line {
         self.busy = now - self.trip() + self.in_flight() as f64 / self.rate;
     }
 
+    /// So many pictures wait for the browser to unpack them.
+    pub fn behind(&mut self, n: u8) {
+        self.behind = n;
+    }
+
     /// When the next picture should be begun. Infinite: not before we hear from the browser.
     pub fn free_at(&self) -> f64 {
-        if self.in_flight() > self.window() { f64::INFINITY } else { self.busy - LEAD }
+        if self.in_flight() > self.window() || self.behind > MANY && self.in_flight() > 0 { f64::INFINITY } else { self.busy - LEAD }
     }
 
     /// May another piece go out? (Only so much is on its way that urgent things don't wait long.)

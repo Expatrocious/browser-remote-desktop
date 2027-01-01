@@ -15,7 +15,9 @@ use std::sync::{Arc, Mutex, mpsc};
 
 /// What others want from the thread.
 pub enum Ask {
-    Join { id: u64, codec: Codec, line: Arc<Mutex<Line>>, out: Box<dyn FnMut(Event) + Send> },
+    /// `mark`: the number of the newest event of this browser that was carried out; every picture tells what it was
+    /// when the desktop drew it
+    Join { id: u64, codec: Codec, line: Arc<Mutex<Line>>, mark: Arc<AtomicU32>, out: Box<dyn FnMut(Event) + Send> },
     Leave(u64),
     /// The browser lost the thread: a whole picture, please.
     Again(u64),
@@ -32,7 +34,7 @@ pub enum Ask {
 pub enum Event {
     /// What follows is a new film: of this monitor, in this size and kind of video.
     Screen { monitor: Monitor, codec: Codec },
-    Picture(Picture),
+    Picture(Picture, u32),
     /// There is nothing to see at the moment, and why.
     Trouble(String),
 }
@@ -96,6 +98,8 @@ struct Client {
     id: u64,
     codec: Codec,
     line: Arc<Mutex<Line>>,
+    mark: Arc<AtomicU32>,
+    marked: u32,
     out: Box<dyn FnMut(Event) + Send>,
     view: Option<Area>,
     chain: Option<Viewer>,
@@ -186,7 +190,7 @@ impl Thread {
 
     fn listen(&mut self, a: Ask) {
         match a {
-            Ask::Join { id, codec, line, out } => self.viewers.push(Client { id, codec, line, out, view: None, chain: None, news: true, bad: 0 }),
+            Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, bad: 0 }),
             Ask::Leave(id) => self.viewers.retain(|v| v.id != id),
             Ask::Again(id) => {
                 if let Some(v) = self.viewer(id) {
@@ -265,7 +269,7 @@ impl Thread {
         }
         let eyes = self.eyes.as_mut().expect("still there");
         if seen.picture {
-            self.viewers.iter_mut().for_each(|v| v.news = true);
+            self.viewers.iter_mut().for_each(|v| (v.news, v.marked) = (true, v.mark.load(Ordering::Relaxed)));
         }
         let mut wait = eyes.deadline().map_or(f64::INFINITY, |t| now() + t.saturating_duration_since(std::time::Instant::now()).as_secs_f64() * 1e3);
         let Some((screen, size)) = eyes.picture() else { return Ok(wait) };
@@ -298,10 +302,10 @@ impl Thread {
                     let monitor = self.desk.state().monitors.iter().find(|m| Some(&m.name) == eyes.watching.as_ref()).cloned().unwrap_or_default();
                     (v.out)(Event::Screen { monitor: Monitor { size, ..monitor }, codec: v.codec });
                 }
-                let (line, out) = (&v.line, &mut v.out);
+                let (line, out, mark) = (&v.line, &mut v.out, v.marked);
                 v.chain.as_mut().expect("made above").next(screen, &moment, rate, |p| {
                     line.lock().unwrap_or_else(|e| e.into_inner()).sent(now(), p.data.len());
-                    out(Event::Picture(p));
+                    out(Event::Picture(p, mark));
                 })
             })();
             match made {

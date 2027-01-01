@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
     line.lock().unwrap().trip_was(now(), now() - trip);
     let (tx, rx) = mpsc::channel();
     let begun = now();
-    desk.ask(Ask::Join { id: 1, codec: Codec::H264, line: line.clone(), out: Box::new(move |e| { let _ = tx.send((now(), e)); }) });
+    desk.ask(Ask::Join { id: 1, codec: Codec::H264, line: line.clone(), mark: Default::default(), out: Box::new(move |e| { let _ = tx.send((now(), e)); }) });
     let (mut free, mut total) = (0.0f64, 0u64);
     let mut film = Vec::new();
     let mut answers = std::collections::VecDeque::new();
@@ -28,7 +28,7 @@ fn main() -> anyhow::Result<()> {
         match e {
             Event::Screen { monitor, codec } => println!("{:8.1} {codec:?} {monitor:?}", t - begun),
             Event::Trouble(w) => println!("{:8.1} trouble: {w}", t - begun),
-            Event::Picture(p) => {
+            Event::Picture(p, _) => {
                 let n = p.data.len();
                 let begin = free.max(t);
                 free = begin + n as f64 / (mbit * 125.0);

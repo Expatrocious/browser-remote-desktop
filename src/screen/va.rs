@@ -61,6 +61,27 @@ pub enum Codec {
 }
 
 impl Codec {
+    /// As browsers call it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "avc1.640034",
+            Codec::Hevc => "hvc1.1.6.L153.B0",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Codec> {
+        match name.split('.').next()? {
+            "avc1" | "h264" => Some(Codec::H264),
+            "hvc1" | "hev1" | "hevc" => Some(Codec::Hevc),
+            _ => None,
+        }
+    }
+
+    /// Can we make it?
+    pub fn works(self) -> bool {
+        self == Codec::H264
+    }
+
     fn profiles(self) -> &'static [c_int] {
         match self {
             Codec::H264 => &[7, 6, 13],      // High, Main, Constrained Baseline
