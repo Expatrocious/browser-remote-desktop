@@ -1,0 +1,33 @@
+[package]
+name = "remote-desktop"
+version = "2.0.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+description = "Your Hyprland desktop in any browser: private, quick, made for phones"
+repository = "https://github.com/Expatrocious/browser-remote-desktop"
+publish = false
+
+[[bin]]
+name = "remote-desktop"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+libc = "0.2"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+strip = "debuginfo"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

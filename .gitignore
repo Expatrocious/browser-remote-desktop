@@ -9,3 +9,4 @@ tests/rfb.log
 tests/clip.txt
 # noVNC is downloaded by install.sh, not part of this repository
 novnc/
+/target/
