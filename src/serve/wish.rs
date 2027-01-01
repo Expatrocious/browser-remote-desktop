@@ -4,9 +4,10 @@ use super::talk::{Talk, codec};
 use super::{House, desktop};
 use crate::screen::desk::Ask;
 use crate::screen::plan::Area;
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 /// Does it beside everything else. An answer goes back if the page gave its wish a number.
@@ -41,8 +42,12 @@ fn area(v: &Value) -> Option<Area> {
     (l < r && t < b).then_some(Area { l, t, r, b })
 }
 
+/// Up to four keys, one after the other, as the browser names them: 125, 47 is Super+V.
+pub fn keys(v: impl Iterator<Item = u64>) -> Vec<u16> {
+    v.filter(|k| (1..700).contains(k)).map(|k| k as u16).take(4).collect()
+}
+
 async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> {
-    let _ = talk;
     Ok(match v["do"].as_str().unwrap_or("") {
         "watch" => {
             let (s, name) = (house.desk.state(), v["name"].as_str().unwrap_or(""));
@@ -79,6 +84,17 @@ async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> 
             // (after a click the window manager needs a moment until the right one is in front)
             tokio::time::sleep(Duration::from_millis(v["after"].as_u64().unwrap_or(0).min(2000))).await;
             desktop::window(house.desk.state().watching.as_deref()).await
+        }
+        "sound" => {
+            talk.hears.store(if v["on"] == true { 1 + (v["plain"] == true) as u8 } else { 0 }, Relaxed);
+            house.listen();
+            json!({ "k": "answer" })
+        }
+        // puts a text on the desktop's clipboard, and presses the keys that paste it
+        "clip" => {
+            house.clip.as_ref().context("the clipboard is out of reach")?.put_text(v["text"].as_str().unwrap_or("")).await?;
+            house.hands.chord(&keys(v["keys"].as_array().into_iter().flatten().filter_map(Value::as_u64)));
+            json!({ "k": "answer" })
         }
         "typeable" => json!({ "k": "answer", "not": house.hands.untypeable(v["text"].as_str().unwrap_or("")) }),
         other => bail!("unknown wish: {}", other.chars().take(20).collect::<String>()),

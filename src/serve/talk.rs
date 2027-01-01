@@ -6,13 +6,15 @@ use super::line::{Arrived, Line, PIECE};
 use super::{House, wish, ws};
 use crate::input::packet::Packet;
 use crate::screen::desk::{Ask, Event};
+use crate::screen::shape::Shape;
 use crate::screen::va::Codec;
 use crate::screen::viewer::Picture;
 use crate::session::now;
+use crate::sound;
 use crate::util::lock;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::collections::{HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
@@ -47,6 +49,24 @@ pub const STEP: u8 = 8;
 /// A page that says nothing for so long is gone, whatever its connection looks like.
 const GONE: f64 = 40_000.0;
 
+/// So long after its own last movement a page is not told where the pointer is: what it sent is still on its way.
+const SETTLED: f64 = 150.0;
+
+/// Where the pointer is, and where the page thinks it is.
+struct Place {
+    real: Option<(u16, u16)>,
+    believed: Option<(u16, u16)>,
+    moved: f64,
+}
+
+/// What the second byte of a piece of sound says: plain numbers and not Opus; it is quiet from here on; the packet before
+/// comes first, for lines that lose some.
+pub const PLAIN: u8 = 1;
+pub const QUIET: u8 = 2;
+pub const TWICE: u8 = 4;
+/// More sound than this (in packets of 20 ms) never waits for a line: what is late is of no use.
+const WAITING: usize = 12;
+
 /// What is on its way out.
 pub enum Out {
     /// `loose`: may get lost rather than hold up what comes after it
@@ -69,6 +89,8 @@ struct Queue {
 pub struct Way {
     bell: Notify,
     off: AtomicBool,
+    /// it may lose what is marked as loose, rather than hold up everything after it
+    loose: bool,
 }
 
 pub struct Talk {
@@ -81,19 +103,25 @@ pub struct Talk {
     /// the number of the newest event of the page that was carried out
     pub mark: Arc<AtomicU32>,
     pub joined: AtomicBool,
-    pub sound: AtomicBool,
+    /// 0: wants no sound, 1: as Opus, 2: as plain numbers
+    pub hears: AtomicU8,
+    before: Mutex<Vec<u8>>,
     pub over: Notify,
     began: f64,
     last_picture: AtomicU32,
     last_input: AtomicU32,
+    place: Mutex<Place>,
+    /// the pointer shapes whose picture the page already has
+    shapes: Mutex<HashSet<u32>>,
 }
 
 impl Talk {
     pub fn new(id: u64, session: String) -> Talk {
         Talk {
             id, session, line: Arc::new(Mutex::new(Line::new(None))), queue: Mutex::default(), way: Mutex::default(), heard: AtomicU64::new(now() as u64),
-            mark: Arc::default(), joined: AtomicBool::new(false), sound: AtomicBool::new(false), over: Notify::new(), began: now(),
-            last_picture: AtomicU32::new(0), last_input: AtomicU32::new(0),
+            mark: Arc::default(), joined: AtomicBool::new(false), hears: AtomicU8::new(0), before: Mutex::default(), over: Notify::new(), began: now(),
+            last_picture: AtomicU32::new(0), last_input: AtomicU32::new(0), shapes: Mutex::default(),
+            place: Mutex::new(Place { real: None, believed: None, moved: f64::NEG_INFINITY }),
         }
     }
 
@@ -102,8 +130,8 @@ impl Talk {
     }
 
     /// From now on everything goes this way; the one before gets nothing more.
-    pub fn take_over(&self) -> Arc<Way> {
-        let new = Arc::new(Way::default());
+    pub fn take_over(&self, loose: bool) -> Arc<Way> {
+        let new = Arc::new(Way { loose, ..Way::default() });
         let old = std::mem::replace(&mut *lock(&self.way), new.clone());
         old.off.store(true, Relaxed);
         old.bell.notify_one();
@@ -128,6 +156,74 @@ impl Talk {
 
     pub fn words(&self, v: &Value) {
         self.small([&[to_page::WORDS][..], v.to_string().as_bytes()].concat(), false);
+    }
+
+    pub fn sound(&self, n: u32, p: &sound::Packet) {
+        let plain = match self.hears.load(Relaxed) {
+            0 => return,
+            how => how == 2,
+        };
+        let mut d = vec![to_page::SOUND, if plain { PLAIN } else { 0 } | if p.opus.is_empty() { QUIET } else { 0 }];
+        d.extend(n.to_le_bytes());
+        if plain {
+            d.extend(p.pcm.iter().flat_map(|v| v.to_le_bytes()));
+        } else {
+            let mut before = lock(&self.before);
+            if lock(&self.way).loose && !p.opus.is_empty() {
+                d[1] |= TWICE;
+                d.extend((before.len() as u16).to_le_bytes());
+                d.extend_from_slice(&before);
+            }
+            *before = p.opus.to_vec();
+            d.extend_from_slice(p.opus);
+        }
+        let mut q = lock(&self.queue);
+        let late = q.small.iter().filter(|m| m.0[0] == to_page::SOUND).count().saturating_sub(WAITING);
+        for _ in 0..late {
+            if let Some(i) = q.small.iter().position(|m| m.0[0] == to_page::SOUND) {
+                q.small.remove(i);
+            }
+        }
+        drop(q);
+        self.small(d, true);
+    }
+
+    /// The pointer looks like this from now on.
+    pub fn shape(&self, s: &Shape) {
+        let new = lock(&self.shapes).insert(s.id);
+        let mut d = vec![to_page::SHAPE];
+        d.extend(s.id.to_le_bytes());
+        for v in [s.w as u16, s.h as u16, s.hot.0 as i16 as u16, s.hot.1 as i16 as u16, s.nominal as u16] {
+            d.extend(v.to_le_bytes());
+        }
+        if new {
+            d.extend(s.png());
+        }
+        self.small(d, false);
+    }
+
+    /// The pointer is there on the desktop.
+    pub fn pointer_is(&self, at: Option<(u16, u16)>) {
+        lock(&self.place).real = at;
+        self.correct();
+    }
+
+    /// Tells the page where the pointer is if it isn't where the page left it: somebody else or a program moved it.
+    fn correct(&self) {
+        let mut p = lock(&self.place);
+        if now() - p.moved < SETTLED {
+            return;             // (looked at again a little later, see `beat`)
+        }
+        let same = match (p.real, p.believed) {
+            // (the desktop only tells whole units)
+            (Some(a), Some(b)) => a.0.abs_diff(b.0) < 50 && a.1.abs_diff(b.1) < 50,
+            (a, b) => a == b,
+        };
+        if !same {
+            p.believed = p.real;
+            let (x, y) = p.real.unwrap_or_default();
+            self.small([&[to_page::POINTER][..], &x.to_le_bytes(), &y.to_le_bytes(), &[p.real.is_some() as u8]].concat(), false);
+        }
     }
 
     /// Cuts a picture into pieces and puts them in line. Called from the thread of the screen.
@@ -207,6 +303,12 @@ impl Talk {
                 let Some(p) = Packet::read(rest) else { return };
                 let events = !p.events.is_empty();
                 house.desk.touched();
+                if let Some(at) = p.pointer {
+                    let mut l = lock(&self.place);
+                    if l.believed != Some(at) {
+                        (l.believed, l.moved) = (Some(at), t);
+                    }
+                }
                 self.last_input.store(t as u32, Relaxed);
                 let done = house.hands.take(self.id, p);
                 self.mark.store(done, Relaxed);
@@ -261,7 +363,7 @@ impl Talk {
             Event::Trouble(why) => talk.words(&json!({ "k": "trouble", "why": why })),
         });
         house.desk.ask(Ask::Join { id: self.id, codec, line: self.line.clone(), mark: self.mark.clone(), out });
-        house.hub.count();
+        house.joined(self);
     }
 
     /// Pings (so that both sides know the line, and the way there stays warm), and a look whether anybody is still there.
@@ -288,6 +390,7 @@ impl Talk {
             // While something goes on, something is sent every tenth of a second: after a fifth of one without anything,
             // a TCP connection forgets how much the line carries and starts small again.
             let since = |a: &AtomicU32| (t as u32).wrapping_sub(a.load(Relaxed));
+            self.correct();
             let busy = since(&self.last_input) < 15_000 || since(&self.last_picture) < 3_000;
             tokio::time::sleep(Duration::from_millis(if busy { 100 } else { 1000 })).await;
         }
@@ -303,7 +406,7 @@ pub fn codec(names: &Value) -> Codec {
 pub async fn over_websocket<S: AsyncRead + AsyncWrite + Unpin>(house: Arc<House>, io: S, session: String) {
     let (r, mut w) = tokio::io::split(io);
     let talk = house.begin(session);
-    let way = talk.take_over();
+    let way = talk.take_over(false);
     let hear = async {
         let mut reader = ws::Reader::new(r);
         loop {
@@ -353,7 +456,7 @@ mod tests {
     #[test]
     fn small_things_overtake_pictures() {
         let t = Talk::new(1, String::new());
-        let way = t.take_over();
+        let way = t.take_over(false);
         lock(&t.line).sent(now(), 20_000);
         t.film(json!({ "w": 1 }));
         t.picture(picture(20_000), 7);
@@ -370,14 +473,14 @@ mod tests {
         assert!(t.next(&way).is_none());
         // another way takes over: the first one gets nothing more
         t.small(vec![1], true);
-        let other = t.take_over();
+        let other = t.take_over(false);
         assert!(t.next(&way).is_none() && t.next(&other).is_some());
     }
 
     #[test]
     fn a_full_line_holds_pictures_back_but_not_the_rest() {
         let t = Talk::new(1, String::new());
-        let way = t.take_over();
+        let way = t.take_over(false);
         let mut out = 0;
         for _ in 0..40 {
             lock(&t.line).sent(now(), 100_000);

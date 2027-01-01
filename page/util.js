@@ -41,7 +41,7 @@ export class Ink {
   }
   u8(x) { this.room(1); this.v.setUint8(this.n, x); this.n += 1; return this; }
   i8(x) { this.room(1); this.v.setInt8(this.n, x); this.n += 1; return this; }
-  u16(x) { this.room(2); this.v.setUint16(this.n, x, true); this.n += 2; return this; }
+  u16(x) { this.room(2); this.v.setUint16(this.n, Math.round(x), true); this.n += 2; return this; }
   u32(x) { this.room(4); this.v.setUint32(this.n, x >>> 0, true); this.n += 4; return this; }
   i32(x) { this.room(4); this.v.setInt32(this.n, x | 0, true); this.n += 4; return this; }
   f32(x) { this.room(4); this.v.setFloat32(this.n, x, true); this.n += 4; return this; }

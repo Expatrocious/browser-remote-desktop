@@ -1,7 +1,7 @@
 //! What the browser can ask for over plain HTTP: the page and its parts, signing in, files. Everything that should be
 //! quick goes over the conversation (talk.rs) instead.
 
-use super::{House, files, login, login::No, page, talk, ws};
+use super::{House, files, login, login::No, page, talk, wish, ws};
 use crate::util::field;
 use bytes::Bytes;
 use http_body_util::{BodyExt as _, Full, Limited, combinators::UnsyncBoxBody};
@@ -132,6 +132,13 @@ async fn route(house: &Arc<House>, req: Request<Incoming>) -> Answer {
         "/api/download" if get => {
             return files::download(house, &field(&query, "path").unwrap_or_default(), field(&query, "inline").as_deref() == Some("1"), req.headers()).await;
         }
+        "/clip" if get => {
+            let Some(c) = &house.clip else { return text(StatusCode::NOT_FOUND, "the clipboard is out of reach") };
+            return match c.read(field(&query, "picture").is_some()).await {
+                Some((kind, data)) => answer(StatusCode::OK, if kind.starts_with("image/") { &kind } else { "text/plain; charset=utf-8" }, data),
+                None => text(StatusCode::NOT_FOUND, "nothing of that kind is copied"),
+            };
+        }
         _ if get => return house.page.part(&path[1..], &query, req.headers()),
         _ => {}
     }
@@ -153,6 +160,20 @@ async fn route(house: &Arc<House>, req: Request<Incoming>) -> Answer {
             a
         }
         "/ticket" => json(StatusCode::OK, &house.second_way(&session)),
+        "/clip" => {
+            let Some(c) = &house.clip else { return text(StatusCode::NOT_FOUND, "the clipboard is out of reach") };
+            let kind = head(req.headers(), "content-type").split(';').next().unwrap_or("").to_owned();
+            let Ok(body) = Limited::new(req.into_body(), crate::clip::MOST).collect().await else { return text(StatusCode::PAYLOAD_TOO_LARGE, "that is too much for the clipboard") };
+            let body = body.to_bytes();
+            let put = if kind.starts_with("image/") { c.put_picture(&kind, body.to_vec()).await } else { c.put_text(&String::from_utf8_lossy(&body)).await };
+            match put {
+                Ok(()) => {
+                    house.hands.chord(&wish::keys(field(&query, "keys").unwrap_or_default().split(',').filter_map(|k| k.parse().ok())));
+                    text(StatusCode::NO_CONTENT, "")
+                }
+                Err(e) => text(StatusCode::BAD_GATEWAY, &format!("{e:#}")),
+            }
+        }
         "/api/upload" => {
             let (dir, name) = (field(&query, "dir").unwrap_or_else(|| "Downloads".into()), field(&query, "name").unwrap_or_default());
             files::upload(house, &dir, &name, req.into_body()).await

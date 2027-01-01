@@ -11,15 +11,19 @@ pub mod theme;
 pub mod wish;
 pub mod ws;
 
+use crate::clip::{Clip, Copied};
 use crate::hypr;
 use crate::input::hands::Hands;
 use crate::screen::desk::{Ask, Desk, State};
+use crate::screen::pointer::{News, Pointer};
+use crate::screen::shape::Shape;
 use crate::session;
+use crate::sound::Sound;
 use crate::util::lock;
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use talk::Talk;
@@ -28,6 +32,11 @@ use talk::Talk;
 #[derive(Default)]
 pub struct Hub {
     talks: Mutex<Vec<Arc<Talk>>>,
+    /// what the pointer looks like and where it is
+    shape: Mutex<Option<Arc<Shape>>>,
+    at: Mutex<Option<(u16, u16)>>,
+    /// what was copied last on the desktop
+    copied: Mutex<Option<Copied>>,
 }
 
 impl Hub {
@@ -70,6 +79,9 @@ pub struct House {
     pub page: page::Page,
     pub hub: Hub,
     pub overview: tokio::sync::Mutex<()>,
+    pub clip: Option<Clip>,
+    pointer: Option<Pointer>,
+    sound: Option<Sound>,
     next: AtomicU64,
 }
 
@@ -101,11 +113,46 @@ impl House {
         let desk = Desk::start(std::env::var("RD_MONITOR").ok(), move |s| {
             aim.aim(s.watching.clone());
             if let Some(h) = lock(&to).upgrade() {
+                h.follow_pointer();
                 let s = s.clone();
                 handle.spawn(async move { h.hub.tell(&desktop::monitors(&s).await) });
             }
         })?;
+        let to = told.clone();
+        let pointer = Pointer::start(move |news| {
+            let Some(h) = lock(&to).upgrade() else { return };
+            match news {
+                News::Shape(s) => {
+                    *lock(&h.hub.shape) = Some(s.clone());
+                    h.hub.all().iter().filter(|t| t.joined.load(Relaxed)).for_each(|t| t.shape(&s));
+                }
+                News::At(at) => {
+                    *lock(&h.hub.at) = at;
+                    h.hands.seen(at);
+                    h.hub.all().iter().for_each(|t| t.pointer_is(at));
+                }
+            }
+        });
+        let to = told.clone();
+        let clip = Clip::start(move |c| {
+            let Some(h) = lock(&to).upgrade() else { return };
+            let v = copied(&c);
+            *lock(&h.hub.copied) = Some(c);
+            h.hub.all().iter().filter(|t| t.joined.load(Relaxed)).for_each(|t| t.words(&v));
+        });
+        let (to, too, number) = (told.clone(), told.clone(), AtomicU32::new(0));
+        let sound = Sound::start(move |p| {
+            let Some(h) = lock(&to).upgrade() else { return };
+            let n = number.fetch_add(1, Relaxed);
+            h.hub.all().iter().for_each(|t| t.sound(n, p));
+        }, move |why| {
+            let Some(h) = lock(&too).upgrade() else { return };
+            h.hub.all().iter().filter(|t| t.hears.load(Relaxed) > 0).for_each(|t| t.words(&json!({ "k": "sound", "no": why })));
+        });
         let house = Arc::new(House {
+            pointer: pointer.inspect_err(|e| eprintln!("pointer: {e:#}")).ok(),
+            clip: clip.inspect_err(|e| eprintln!("clipboard: {e:#}")).ok(),
+            sound: sound.inspect_err(|e| eprintln!("sound: {e:#}")).ok(),
             home: std::env::var_os("RD_HOME").map(PathBuf::from).unwrap_or_else(session::home).canonicalize()?,
             door: login::Door::new(places.password.clone(), Some(places.state.join("sessions.json"))),
             page: page::Page::new(std::env::var_os("RD_PAGE").map(PathBuf::from)),
@@ -136,6 +183,38 @@ impl House {
         self.desk.ask(Ask::Leave(t.id));
         self.hands.leave(t.id);
         lock(&self.hub.talks).retain(|o| o.id != t.id);
+        self.follow_pointer();
+        self.listen();
+    }
+
+    /// Looks after the pointer and the clipboard while somebody is there.
+    fn follow_pointer(&self) {
+        let any = self.hub.count() > 0;
+        if let Some(p) = &self.pointer {
+            p.watch(if any { self.desk.state().watching } else { None });
+        }
+        if let Some(c) = &self.clip {
+            c.watch(any);
+        }
+    }
+
+    /// Records the sound while somebody wants to hear it.
+    pub fn listen(&self) {
+        if let Some(s) = &self.sound {
+            s.listen(self.hub.all().iter().any(|t| t.hears.load(Relaxed) > 0));
+        }
+    }
+
+    /// A page is ready to see things.
+    pub fn joined(&self, t: &Arc<Talk>) {
+        if let Some(s) = &*lock(&self.hub.shape) {
+            t.shape(s);
+        }
+        t.pointer_is(*lock(&self.hub.at));
+        if let Some(c) = &*lock(&self.hub.copied) {
+            t.words(&copied(&Copied { old: true, ..c.clone() }));
+        }
+        self.follow_pointer();
     }
 
     /// Where else this page can reach us, and what lets it in there.
@@ -156,6 +235,12 @@ impl House {
     pub fn state(&self) -> State {
         self.desk.state()
     }
+}
+
+/// How a page is told what was copied. What is long it fetches itself when somebody wants it (`/clip`).
+fn copied(c: &Copied) -> Value {
+    let short = c.text.as_ref().filter(|t| t.len() <= 16 * 1024);
+    json!({ "k": "clip", "text": short, "size": c.text.as_ref().map(String::len), "picture": c.picture, "secret": c.secret, "old": c.old })
 }
 
 /// Runs until the program is told to stop.

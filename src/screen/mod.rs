@@ -4,5 +4,7 @@ pub mod eyes;
 pub mod gpu;
 pub mod motion;
 pub mod plan;
+pub mod pointer;
+pub mod shape;
 pub mod va;
 pub mod viewer;

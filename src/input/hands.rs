@@ -67,7 +67,8 @@ struct Inner {
     roll: Option<Roll>,
     /// what the window manager makes of one unit of a finger's scrolling
     factor: f64,
-    place: (u16, u16),
+    /// where we put the pointer, if it is still there
+    place: Option<(u16, u16)>,
     moved: f64,
 }
 
@@ -207,10 +208,24 @@ impl Hands {
         lock(&self.inner).factor = if f > 0.01 { f } else { 1.0 };
     }
 
-    /// Where the pages last put the pointer, and when.
-    pub fn place(&self) -> ((u16, u16), f64) {
-        let i = lock(&self.inner);
-        (i.place, i.moved)
+    /// The pointer is there now. If that is somewhere else than where we put it, somebody else or a program moved it.
+    pub fn seen(&self, at: Option<(u16, u16)>) {
+        let mut i = lock(&self.inner);
+        let near = |a: (u16, u16), b: (u16, u16)| a.0.abs_diff(b.0) < 50 && a.1.abs_diff(b.1) < 50;
+        if now() - i.moved > 150.0 && !at.is_some_and(|at| i.place.is_some_and(|p| near(p, at))) {
+            i.place = None;
+        }
+    }
+
+    /// Presses these keys one after the other, and lets them go: a shortcut.
+    pub fn chord(&self, keys: &[u16]) {
+        let mut i = lock(&self.inner);
+        let t = now();
+        if let Some(b) = i.body() {
+            keys.iter().for_each(|&k| b.key(t, k as u32, true));
+            keys.iter().rev().for_each(|&k| b.key(t, k as u32, false));
+            let _ = b.conn.flush();
+        }
     }
 
     /// Characters nobody could type here.
@@ -324,7 +339,7 @@ impl Inner {
         for (at, act) in todo.acts {
             self.act(guest, at, act);
         }
-        if let Some(p) = todo.pointer && p != self.place {
+        if let Some(p) = todo.pointer && Some(p) != self.place {
             self.go(t, p);
         }
         if let Some((x, y)) = todo.scroll {
@@ -337,7 +352,7 @@ impl Inner {
     }
 
     fn go(&mut self, t: f64, p: (u16, u16)) {
-        (self.place, self.moved) = (p, now());
+        (self.place, self.moved) = (Some(p), now());
         let aim = self.aim.clone();
         let Some(b) = &mut self.body else { return };
         let pointer = b.pointer(&aim);
@@ -385,7 +400,7 @@ impl Inner {
                 if down {
                     self.roll = None;
                 }
-                if p != self.place {
+                if Some(p) != self.place {
                     self.go(t, p);
                 }
                 self.button(t, b, down);
