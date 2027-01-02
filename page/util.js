@@ -50,6 +50,95 @@ export class Ink {
   done() { return new Uint8Array(this.v.buffer.slice(0, this.n)); }
 }
 
+// What a finger or a mouse does with a button that lies over the desktop: it must not take the keyboard away from the
+// typing box, a row of them can still be pushed along, and the tap never goes on to what lies below. `hold`: what it does
+// when it is held, until the function that gives back is called.
+export function onTap(e, f, hold) {
+  let t = null, last = -1e9, holds = null, timer;
+  const quiet = { passive: true };
+  const end = () => { clearTimeout(timer); holds?.(); t = holds = null; e.classList.remove('down'); };
+  const begin = (v) => {
+    clearTimeout(timer);
+    e.classList.add('down');
+    if (hold) timer = setTimeout(() => { holds = hold(); }, 320);
+    t = v;
+  };
+  e.addEventListener('touchstart', (v) => {
+    v.stopPropagation();
+    const p = v.touches.length === 1 && v.changedTouches[0];
+    if (!p) end();
+    else begin({ id: p.identifier, x: p.clientX, y: p.clientY });
+  }, quiet);
+  e.addEventListener('touchmove', (v) => {
+    v.stopPropagation();
+    if (holds) return;
+    for (const p of v.changedTouches) if (t && p.identifier === t.id && Math.hypot(p.clientX - t.x, p.clientY - t.y) > 10) end();
+  }, quiet);
+  e.addEventListener('touchend', (v) => {
+    v.stopPropagation();
+    if (!t) return;
+    const held = !!holds;
+    end();
+    if (v.cancelable) v.preventDefault();
+    last = now();
+    if (!held) f(v);
+  }, { passive: false });
+  e.addEventListener('touchcancel', end, quiet);
+  e.addEventListener('pointerdown', (v) => {
+    v.stopPropagation();
+    if (v.pointerType === 'touch') return;
+    v.preventDefault();
+    if (hold) { begin({}); const up = () => { if (holds) last = now(); end(); removeEventListener('pointerup', up, true); }; addEventListener('pointerup', up, true); }
+  });
+  e.addEventListener('click', (v) => { v.stopPropagation(); if (now() - last > 500) f(v); });
+  e.addEventListener('contextmenu', (v) => v.preventDefault());
+  return e;
+}
+
+// Something that is held with one finger or the mouse: `begin(x, y)` gives what `move(x, y)` and `end(x, y, lost)` do.
+export function onHold(e, begin) {
+  let id = null, act = null;
+  const stop = (v) => { v.stopPropagation(); if (v.cancelable) v.preventDefault(); };
+  const mine = (v) => act && [...v.changedTouches].find((t) => t.identifier === id);
+  e.addEventListener('touchstart', (v) => {
+    stop(v);
+    if (act) return;
+    const t = v.changedTouches[0];
+    id = t.identifier;
+    act = begin(t.clientX, t.clientY, true);
+  }, { passive: false });
+  e.addEventListener('touchmove', (v) => { stop(v); const t = mine(v); if (t) act.move?.(t.clientX, t.clientY); }, { passive: false });
+  const end = (x, y, lost) => { const a = act; act = id = null; a?.end?.(x, y, lost); };
+  for (const k of ['touchend', 'touchcancel']) e.addEventListener(k, (v) => { stop(v); const t = mine(v); if (t) end(t.clientX, t.clientY, k === 'touchcancel'); }, { passive: false });
+  e.addEventListener('pointerdown', (v) => {
+    v.stopPropagation();
+    if (v.pointerType === 'touch') return;
+    v.preventDefault();
+    if (act || v.button) return;
+    try { e.setPointerCapture(v.pointerId); } catch { /* it is gone already */ }
+    act = begin(v.clientX, v.clientY, false);
+  });
+  e.addEventListener('pointermove', (v) => { if (v.pointerType !== 'touch') { v.stopPropagation(); act?.move?.(v.clientX, v.clientY); } });
+  for (const k of ['pointerup', 'pointercancel']) e.addEventListener(k, (v) => { if (v.pointerType !== 'touch') { v.stopPropagation(); end(v.clientX, v.clientY, k === 'pointercancel'); } });
+  // (without a pointer: the keyboard of this device, or a voice)
+  e.addEventListener('click', (v) => { v.stopPropagation(); if (v.detail === 0) begin(0, 0, false)?.end?.(0, 0, false); });
+  e.addEventListener('contextmenu', (v) => v.preventDefault());
+  return e;
+}
+
+// The little knock a phone can give.
+let knock;
+export function haptic() {
+  if (navigator.vibrate) { navigator.vibrate(10); return; }
+  if (!IOS) return;
+  // (Safari has no word for it, but a switch that is turned knocks)
+  if (!knock) {
+    knock = make('label.knock', { 'aria-hidden': 'true' }, make('input', { type: 'checkbox', switch: '', tabindex: '-1' }));
+    document.body.append(knock);
+  }
+  knock.click();
+}
+
 const UA = navigator.userAgent;
 export const IOS = /iPhone|iPad|iPod/.test(UA) || (/Macintosh/.test(UA) && navigator.maxTouchPoints > 1);
 export const MAC = /Macintosh/.test(UA) && !IOS;

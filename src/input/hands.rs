@@ -240,10 +240,13 @@ impl Hands {
         lock(&self.inner).place.unwrap_or((32768, 32768))
     }
 
-    /// Presses these keys one after the other, and lets them go: a shortcut.
+    /// Presses these keys one after the other, and lets them go: a shortcut. What somebody holds down already counts as
+    /// well, and stays down until they let it go.
     pub fn chord(&self, keys: &[u16]) {
         let mut i = lock(&self.inner);
         let t = now();
+        let held: Vec<u16> = i.guests.values().filter(|g| !g.paused).flat_map(|g| g.keys.iter().copied()).collect();
+        let keys: Vec<u16> = keys.iter().copied().filter(|k| !held.contains(k)).collect();
         if let Some(b) = i.body() {
             keys.iter().for_each(|&k| b.key(t, k as u32, true));
             keys.iter().rev().for_each(|&k| b.key(t, k as u32, false));

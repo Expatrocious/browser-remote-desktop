@@ -2,13 +2,16 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>Remote Desktop</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover, interactive-widget=overlays-content">
+<title>Remote desktop</title>
 <!--head-->
 <!--style-->
 </head>
 <body>
 <div id="stage"><canvas id="film"></canvas></div>
+<div id="pointer" aria-hidden="true"></div>
+<textarea id="typing" aria-label="Keyboard for the desktop" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" tabindex="-1"></textarea>
+<div id="cover"></div>
 <!--script-->
 </body>
 </html>

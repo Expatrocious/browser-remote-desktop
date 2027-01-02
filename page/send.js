@@ -24,23 +24,23 @@ export class Sender {
     setInterval(() => { if (this.keys.size) this.go(); }, 50);
   }
 
-  go() {
+  go(again = 0) {
+    clearTimeout(this.later);
     if (!this.link.up) return;
-    const w = this.link.way, loose = w.loose;
+    const w = this.link.way;
     const i = new Ink(64).u8(1).u32(++this.n).u32(clock()).u8((this.moved ? 1 : 0) | 2);
     if (this.moved) i.u16(part(this.at[0])).u16(part(this.at[1]));
     i.i32(this.scrolled[0] * 16).i32(this.scrolled[1] * 16);
     for (const e of this.open) { i.u32(e.id).u32(e.at).u8(e.kind); e.write?.(i); }
-    (loose || w.send)(i.done());
-    if (!loose) this.open = [];          // this line loses nothing
-    else this.repeat();
-  }
-
-  // Said twice more a little later, in case the last packet got lost.
-  repeat() {
-    clearTimeout(this.later);
-    const t = this.n;
-    this.later = setTimeout(() => { if (this.n === t) { this.go(); this.n === t + 1 && clearTimeout(this.later); if (!this.twice) { this.twice = true; this.repeat(); } else this.twice = false; } }, 30);
+    if (!w.loose || i.n > 1000) {
+      // this line loses nothing
+      w.send(i.done());
+      this.open = [];
+      return;
+    }
+    w.loose(i.done());
+    // said again a little later in case it got lost: a movement twice, an event until it is confirmed
+    if (again < (this.open.length ? 12 : 2)) this.later = setTimeout(() => this.go(again + 1), 25 * 2 ** Math.min(again, 3));
   }
 
   event(kind, write) { this.open.push({ id: ++this.id, at: clock(), kind, write }); }
@@ -73,6 +73,9 @@ export class Sender {
     this.event(down ? ACT.down : ACT.up, (i) => i.u16(code));
     this.go();
   }
+
+  // A shortcut: all down one after the other, and up again.
+  chord(...codes) { for (const c of codes) this.key(c, true); for (const c of codes.reverse()) this.key(c, false); }
 
   text(s) { if (s) { this.event(ACT.text, (i) => i.text(s)); this.go(); } }
   allUp() { this.keys.clear(); this.event(ACT.allUp); this.go(); }

@@ -208,7 +208,8 @@ impl Talk {
         let new = lock(&self.shapes).insert(s.id);
         let mut d = vec![to_page::SHAPE];
         d.extend(s.id.to_le_bytes());
-        for v in [s.w as u16, s.h as u16, s.hot.0 as i16 as u16, s.hot.1 as i16 as u16, s.nominal as u16] {
+        // (the highest bit: it is the one over text)
+        for v in [s.w as u16, s.h as u16, s.hot.0 as i16 as u16, s.hot.1 as i16 as u16, s.nominal as u16 & 0x7fff | (s.text as u16) << 15] {
             d.extend(v.to_le_bytes());
         }
         if new {

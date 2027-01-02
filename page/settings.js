@@ -1,10 +1,17 @@
 import { Bell } from './util.js';
 
-// What you chose, kept in this browser. (The same place as before the rewrite, so nothing is lost.)
+// What you chose, kept in this browser. (The same place and the same names as before the rewrite, so nothing is lost.)
 const PLACE = 'rd.settings.v1';
 const USUAL = {
-  mode: 'trackpad', tabY: 0.5, keymap: {}, sound: false, volume: 1, pasteKeys: 'super+v', clipOffer: true, keysbar: false, arrows: false, arrowsPos: null,
-  minimap: true, lastZoom: 1, edgePan: true, captureKeys: true, seenIntro: false, bgPauseMs: 60000, rate: 0, natural: true, speed: 1, stats: false, codecs: null,
+  mode: 'trackpad',          // or 'touch': right where the finger is
+  swipe: 'scroll',           // what one finger does there; or 'drag'
+  speed: 1, speedWheel: 1, edgePan: true,
+  keymap: {}, captureKeys: true, pasteKeys: 'super', clipOffer: true,
+  tabY: 0.5, typePill: true, typeSelf: false, keysbar: false, arrows: false, arrowsPos: null,
+  minimap: true, lastZoom: 2, smooth: true,
+  sound: false, volume: 1,
+  direct: true, saver: false, rate: 0, bgPauseMs: 60000,
+  seenIntro: false, seen: 0,
 };
 
 export const settings = new (class extends Bell {

@@ -26,7 +26,7 @@ export class Browser {
       let all = '';
       b.proc.stderr.on('data', (d) => { all += d; const m = /DevTools listening on (ws:\S+)/.exec(all); if (m) yes(m[1]); });
       b.proc.on('exit', () => no(new Error('the browser ended: ' + all.slice(-500))));
-      setTimeout(() => no(new Error('the browser does not start')), 20000);
+      setTimeout(() => no(new Error('the browser does not start')), 20000).unref();
     });
     b.ws = new WebSocket(url);
     await new Promise((yes, no) => { b.ws.onopen = yes; b.ws.onerror = no; });

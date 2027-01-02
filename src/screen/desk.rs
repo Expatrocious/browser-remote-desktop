@@ -24,6 +24,8 @@ pub enum Ask {
     Speaks(u64, Codec),
     /// The part of the desktop that is on the other screen.
     View(u64, Option<Area>),
+    /// Nobody looks at this page at the moment: no pictures until it is woken.
+    Sleep(u64, bool),
     /// Look at this monitor.
     Watch(String),
     /// Look what has changed (a line got free).
@@ -69,7 +71,7 @@ impl Desk {
         let desk = Desk { ask, wake, state: Arc::default(), touched: Arc::default() };
         let mine = desk.clone();
         std::thread::Builder::new().name("screen".into()).spawn(move || {
-            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, again: 0.0, trouble: None, changed: Box::new(changed) }.run()
+            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, changed: Box::new(changed) }.run()
         })?;
         Ok(desk)
     }
@@ -105,6 +107,7 @@ struct Client {
     chain: Option<Viewer>,
     /// the desktop has a picture this browser was not asked about yet
     news: bool,
+    asleep: bool,
     /// failures in a row
     bad: u32,
 }
@@ -116,6 +119,8 @@ struct Thread {
     va: Option<Rc<Va>>,
     viewers: Vec<Client>,
     watch: Option<String>,
+    /// the monitor the pages have pictures of
+    seen: Option<String>,
     /// not before this moment another try to find the desktop
     again: f64,
     trouble: Option<String>,
@@ -147,11 +152,13 @@ impl Thread {
         while let Ok(a) = self.asked.try_recv() {
             self.listen(a);
         }
-        if self.viewers.is_empty() {
-            if let Some(e) = &mut self.eyes {
+        if self.viewers.iter().all(|v| v.asleep) {
+            if let Some(e) = &mut self.eyes && e.watching.is_some() {
                 e.close();
             }
-            self.va = None;
+            if self.viewers.is_empty() {
+                self.va = None;
+            }
             // the monitors are still of interest to those who ask; and a desktop that goes must be let go of
             if let Some(e) = &mut self.eyes {
                 match e.work() {
@@ -190,7 +197,7 @@ impl Thread {
 
     fn listen(&mut self, a: Ask) {
         match a {
-            Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, bad: 0 }),
+            Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, asleep: false, bad: 0 }),
             Ask::Leave(id) => self.viewers.retain(|v| v.id != id),
             Ask::Again(id) => {
                 if let Some(v) = self.viewer(id) {
@@ -208,6 +215,16 @@ impl Thread {
             Ask::View(id, area) => {
                 if let Some(v) = self.viewer(id) {
                     v.view = area;
+                }
+            }
+            Ask::Sleep(id, asleep) => {
+                let all = self.viewers.iter().all(|v| v.asleep);
+                if let Some(v) = self.viewer(id) {
+                    (v.asleep, v.news) = (asleep, true);
+                }
+                // everybody slept, so nobody looked at the desktop meanwhile
+                if all && !asleep {
+                    self.choose();
                 }
             }
             Ask::Watch(name) => {
@@ -241,8 +258,10 @@ impl Thread {
         if name == eyes.watching || name.is_none() {
             return;
         }
-        for v in &mut self.viewers {
-            v.chain = None;
+        // (what a page has is of no use for another monitor; after a sleep it is the same one, and still is)
+        if name != self.seen {
+            self.viewers.iter_mut().for_each(|v| v.chain = None);
+            self.seen = name.clone();
         }
         if let Err(e) = eyes.watch(&name.expect("looked at above")) {
             eprintln!("screen: {e:#}");
@@ -275,7 +294,7 @@ impl Thread {
         let Some((screen, size)) = eyes.picture() else { return Ok(wait) };
         let gpu = eyes.gpu().expect("a picture lies on it").clone();
         let mut lost = false;
-        for v in &mut self.viewers {
+        for v in self.viewers.iter_mut().filter(|v| !v.asleep) {
             let t = now();
             // something new, or something that could be better?
             let due = if v.news || v.chain.is_none() { t } else { v.chain.as_ref().and_then(|c| c.wants(t as u32)).map_or(f64::INFINITY, |w| w as f64) };

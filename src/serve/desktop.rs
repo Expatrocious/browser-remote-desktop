@@ -1,6 +1,7 @@
 //! What the page can ask of the desktop besides its picture: monitors, the privacy screen, all windows at once.
 
 use crate::hypr;
+use crate::input::keymap;
 use crate::screen::desk::State;
 use crate::session;
 use anyhow::{Context as _, Result, bail};
@@ -149,6 +150,36 @@ pub async fn set_overview(open: bool) -> Result<()> {
     bail!("it did not answer")
 }
 
+/// Every shortcut of the desktop that says what it is for, with the keys it needs.
+pub async fn shortcuts() -> Value {
+    let all = hypr::ask("binds").await.unwrap_or_default();
+    json!({ "k": "shortcuts", "all": named(&all) })
+}
+
+fn named(binds: &Value) -> Vec<(String, Vec<u16>)> {
+    let mut all: Vec<(String, Vec<u16>)> = Vec::new();
+    for b in binds.as_array().into_iter().flatten() {
+        let (name, mask) = (b["description"].as_str().unwrap_or("").trim(), b["modmask"].as_u64().unwrap_or(0));
+        // (those of a mouse, those that act when a key is let go, and those of a mode nobody is in are of no use here)
+        if name.is_empty() || b["mouse"] == true || b["release"] == true || b["submap"].as_str().is_some_and(|s| !s.is_empty()) {
+            continue;
+        }
+        let key = match b["keycode"].as_u64() {
+            Some(c @ 9..=255) => vec![c as u16 - 8],
+            _ => match b["key"].as_str().filter(|k| !k.contains('+')).and_then(keymap::keys) {
+                Some(k) if k.len() == 1 => k,
+                _ => continue,
+            },
+        };
+        let held = [(64, 125), (4, 29), (8, 56), (1, 42)].into_iter().filter(|(bit, _)| mask & bit != 0).map(|(_, k)| k);
+        let keys: Vec<u16> = held.chain(key).collect();
+        if !all.iter().any(|(n, k)| n == name || *k == keys) {
+            all.push((name.to_owned(), keys));
+        }
+    }
+    all
+}
+
 /// The window in front, as a part of the monitor that is looked at (all of 1 in each direction).
 pub async fn window(watching: Option<&str>) -> Value {
     let found = async {
@@ -162,8 +193,27 @@ pub async fn window(watching: Option<&str>) -> Value {
         let turned = f(&m["transform"]) as i64 % 2 == 1;
         let (a, b) = (f(&m["width"]) / scale, f(&m["height"]) / scale);
         let (mw, mh) = if turned { (b, a) } else { (a, b) };
-        Ok::<_, anyhow::Error>(json!({ "k": "window", "x": (f(&w["at"][0]) - f(&m["x"])) / mw, "y": (f(&w["at"][1]) - f(&m["y"])) / mh,
+        Ok::<_, anyhow::Error>(json!({ "k": "window", "id": w["address"], "x": (f(&w["at"][0]) - f(&m["x"])) / mw, "y": (f(&w["at"][1]) - f(&m["y"])) / mh,
             "w": f(&w["size"][0]) / mw, "h": f(&w["size"][1]) / mh }))
     };
     found.await.unwrap_or_else(|_| json!({ "k": "window" }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shortcuts_by_name() {
+        let b = |key: &str, code: u32, mask: u32, name: &str| json!({ "key": key, "keycode": code, "modmask": mask, "description": name, "submap": "" });
+        let mut wheel = b("mouse_down", 0, 64, "Next workspace");
+        wheel["mouse"] = false.into();
+        let mut late = b("Q", 0, 64, "On release");
+        late["release"] = true.into();
+        let all = json!([b("RETURN", 0, 64, "Terminal"), b("", 10, 65, "Move window to workspace 1"), b("comma", 0, 65, "Clear"), wheel, late,
+            b("XF86Launch9", 0, 0, "Nothing we could press"), b("B", 0, 65, "Browser"), b("RETURN", 0, 65, "Browser"), b("K", 0, 64, "")]);
+        let found = named(&all);
+        let found: Vec<(&str, &[u16])> = found.iter().map(|(n, k)| (&**n, &**k)).collect();
+        assert_eq!(found, [("Terminal", &[125, 28][..]), ("Move window to workspace 1", &[125, 42, 2]), ("Clear", &[125, 42, 51]), ("Browser", &[125, 42, 48])]);
+    }
 }

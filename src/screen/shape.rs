@@ -17,12 +17,14 @@ pub struct Shape {
     pub hot: (i32, i32),
     /// how many pixels of it stand for the size pointers usually have
     pub nominal: u32,
+    /// it is the one over text: a click there is a click into something to write in, or to read
+    pub text: bool,
     pub rgba: Vec<u8>,
 }
 
 impl Shape {
     pub fn hidden() -> Shape {
-        Shape { id: 0, w: 0, h: 0, hot: (0, 0), nominal: 1, rgba: Vec::new() }
+        Shape { id: 0, w: 0, h: 0, hot: (0, 0), nominal: 1, text: false, rgba: Vec::new() }
     }
 
     fn new(w: u32, h: u32, hot: (i32, i32), nominal: u32, rgba: Vec<u8>) -> Shape {
@@ -30,7 +32,7 @@ impl Shape {
         let mut add = |b: u8| id = (id ^ b as u32).wrapping_mul(0x0100_0193);
         [w, h, hot.0 as u32, hot.1 as u32, nominal].iter().flat_map(|v| v.to_le_bytes()).for_each(&mut add);
         rgba.iter().for_each(|b| add(*b));
-        Shape { id: id.max(1), w, h, hot, nominal, rgba }
+        Shape { id: id.max(1), w, h, hot, nominal, text: false, rgba }
     }
 
     pub fn png(&self) -> Vec<u8> {
@@ -184,6 +186,7 @@ impl Theme {
     pub fn load(places: &[PathBuf], theme: &str, size: u32, scale: f32) -> Theme {
         let mut all = Theme { known: Vec::new(), size: size as f32, scale };
         let Some(dir) = folder(places, theme, 0).or_else(|| folder(places, "Adwaita", 0)) else { return all };
+        let over_text: Vec<PathBuf> = ["text", "xterm", "ibeam"].iter().filter_map(|n| dir.join(n).canonicalize().ok()).collect();
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().filter_map(|e| e.ok()?.path().canonicalize().ok()).collect();
         files.sort();
         files.dedup();
@@ -205,7 +208,8 @@ impl Theme {
                 let c = |v: u8| if a == 0 { 0 } else { ((v as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8 };
                 [c(r), c(g), c(b), a]
             }).collect();
-            all.known.push(Known { shape: Arc::new(Shape::new(i.w as u32, i.h as u32, (i.hot.0 as i32, i.hot.1 as i32), sharp, rgba)), steps });
+            let shape = Shape::new(i.w as u32, i.h as u32, (i.hot.0 as i32, i.hot.1 as i32), sharp, rgba);
+            all.known.push(Known { shape: Arc::new(Shape { text: over_text.contains(&f), ..shape }), steps });
         }
         all
     }

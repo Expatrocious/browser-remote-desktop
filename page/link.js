@@ -8,12 +8,12 @@ import { settings } from './settings.js';
 // (WebTransport), the same conversation moves over to that as soon as it works.
 
 const PICTURE = 1, PING = 2, POINTER = 3, SOUND = 4, WORDS = 5, SHAPE = 6, FILM = 7, DONE = 8;
-const FIRST = 1, LAST = 2, KEY = 4, STEP = 8;
+const FIRST = 1, LAST = 2, WHOLE = 4, STEP = 8;
 // So long nothing may come (the other side says something at least every second), before we look for a new line.
 const SILENT = 2600;
 // A direct line that broke so often in so many milliseconds is left alone for a while.
 const BROKEN = 2, WITHIN = 120000;
-const text = new TextDecoder();
+const reader = new TextDecoder();
 const letters = new TextEncoder();
 
 export class Link extends Bell {
@@ -56,6 +56,15 @@ export class Link extends Bell {
   hurry() {
     if (!this.wanted || this.way) return;
     if (!this.ways.some((w) => now() - w.began < 1500)) { this.tries = 0; this.dial(); }
+  }
+
+  // The line may have died while nobody looked. `surely`: most likely it has, so a new one is tried at once; whichever
+  // works is used.
+  doubt(surely) {
+    if (!this.wanted || !this.way) { this.hurry(); return; }
+    for (const w of this.ways) w.heard = now() - SILENT + (surely ? -1 : 350);
+    this.looked = now();
+    if (surely) this.watch();
   }
 
   dial() {
@@ -241,10 +250,10 @@ export class Link extends Bell {
         if (t - (this.noted || this.stats.since) > 20000) { this.noted = t; settings.set('rate', this.rate); }
         break;
       case POINTER: this.ring('pointer', v.getUint16(1, true) / 65535, v.getUint16(3, true) / 65535, v.getUint8(5)); break;
-      case SOUND: this.ring('sound', v); break;
+      case SOUND: this.ring('heard', v); break;
       case SHAPE: this.ring('shape', v); break;
       case DONE: this.ring('done', v.getUint32(1, true)); break;
-      case WORDS: this.heed(w, JSON.parse(text.decode(new Uint8Array(v.buffer, v.byteOffset + 1, v.byteLength - 1)))); break;
+      case WORDS: this.heed(w, JSON.parse(reader.decode(new Uint8Array(v.buffer, v.byteOffset + 1, v.byteLength - 1)))); break;
     }
   }
 
@@ -296,14 +305,14 @@ export class Link extends Bell {
 
   piece(k, v, t) {
     if (v.getUint8(0) === FILM) {
-      this.ring('film', JSON.parse(text.decode(new Uint8Array(v.buffer, v.byteOffset + 5, v.byteLength - 5))));
+      this.ring('film', JSON.parse(reader.decode(new Uint8Array(v.buffer, v.byteOffset + 5, v.byteLength - 5))));
       return;
     }
     const flags = v.getUint8(1);
     let at = 6;
     if (flags & FIRST) {
       k.now = { film: v.getUint8(6), q: v.getUint8(7), mark: v.getUint32(8, true), made: v.getUint32(12, true) / 10, looked: v.getUint8(16) / 10,
-        took: v.getUint8(17) / 4, size: v.getUint32(18, true), key: !!(flags & KEY), step: !!(flags & STEP), got: 0, began: t, first: 0, pieces: 0 };
+        took: v.getUint8(17) / 4, size: v.getUint32(18, true), key: !!(flags & WHOLE), step: !!(flags & STEP), got: 0, began: t, first: 0, pieces: 0 };
       k.now.data = new Uint8Array(k.now.size);
       at = 22;
     }

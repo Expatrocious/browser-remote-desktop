@@ -17,6 +17,7 @@ pub fn carry_out(house: Arc<House>, talk: Arc<Talk>, v: Value) {
         "again" => return house.desk.ask(Ask::Again(talk.id)),
         "speaks" => return house.desk.ask(Ask::Speaks(talk.id, codec(&v["codecs"]))),
         "view" => return house.desk.ask(Ask::View(talk.id, area(&v))),
+        "sleep" => return house.desk.ask(Ask::Sleep(talk.id, v["on"] == true)),
         "note" => {
             let clean: String = v["say"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii() && !c.is_control()).take(300).collect();
             return eprintln!("page {}: {clean}", talk.id);
@@ -78,6 +79,9 @@ async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> 
             }
             let now = desktop::overview().await;
             house.hub.tell(&now);
+            if now["open"] == true {
+                house.watch_overview();
+            }
             now
         }
         "window" => {
@@ -96,6 +100,7 @@ async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> 
             house.hands.chord(&keys(v["keys"].as_array().into_iter().flatten().filter_map(Value::as_u64)));
             json!({ "k": "answer" })
         }
+        "shortcuts" => desktop::shortcuts().await,
         "typeable" => json!({ "k": "answer", "not": house.hands.untypeable(v["text"].as_str().unwrap_or("")) }),
         other => bail!("unknown wish: {}", other.chars().take(20).collect::<String>()),
     })

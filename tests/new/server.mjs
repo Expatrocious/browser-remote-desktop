@@ -17,11 +17,19 @@ export const lab = (...a) => { const c = [...plain, LAB, ...a]; return execFileS
 
 export class Server {
   // inLab: it shows the lab's desktop; otherwise none
+  // env: what else it finds in its surroundings, or a function of its folder that gives that
   static async start({ port = 6191, inLab = true, env = {}, page, near = [] } = {}) {
     const s = new Server();
     s.dir = mkdtempSync(join(process.env.RD_TMP || tmpdir(), 'rd-server-'));
     mkdirSync(join(s.dir, 'home/Downloads'), { recursive: true });
     writeFileSync(join(s.dir, 'password'), JSON.stringify({ n: 32768, r: 8, p: 1, salt: 'AAECAwQFBgcICQoLDA0ODw==', hash: 'xy6UCICz8Vv/P6JqOkkUD4DOmhxN0tXSe6sQAUBxupQ=' }));
+    if (typeof env === 'function') env = env(s.dir);
+    await s.run({ port, inLab, env, page, near });
+    return s;
+  }
+  // (again in the same folder, after `end`)
+  async run(how = this.how) {
+    const s = this, { port, inLab, env, page, near } = this.how = how;
     const own = { RD_OWN_SESSION: '1', RD_PORT: port, RD_HASH_FILE: join(s.dir, 'password'), RD_STATE: join(s.dir, 'state'), RD_HOME: join(s.dir, 'home'), ...(page ? { RD_PAGE: page } : {}), ...env };
     const command = [...near, ...(inLab ? [LAB, 'run', 'env', ...Object.entries(own).map(([k, v]) => `${k}=${v}`), PROGRAM, 'serve'] : [PROGRAM, 'serve'])];
     s.proc = spawn(command[0], command.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(inLab ? {} : own) }, detached: true });
@@ -31,11 +39,10 @@ export class Server {
     // (`near`: what has to stand before the command to run it at the near end of a pretended line, see line.sh)
     if (near.length) await until('the server', () => /remote desktop on/.test(s.said));
     else await until('the server', async () => (await fetch(s.url + '/session')).status === 401);
-    return s;
   }
-  async stop() {
+  async end() {
     try { process.kill(-this.proc.pid, 'SIGTERM'); } catch { /* it is gone */ }
-    await new Promise((r) => { this.proc.exitCode !== null ? r() : this.proc.on('exit', r); setTimeout(r, 1500); });
-    rmSync(this.dir, { recursive: true, force: true });
+    await new Promise((r) => { this.proc.exitCode !== null ? r() : this.proc.on('exit', r); setTimeout(r, 1500).unref(); });
   }
+  async stop() { await this.end(); rmSync(this.dir, { recursive: true, force: true }); }
 }

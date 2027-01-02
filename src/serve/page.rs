@@ -16,11 +16,15 @@ macro_rules! files {
 
 const FILES: &[(&str, &[u8])] = files![
     "index.html", "login.html", "style.css", "sw.js", "worklet.js",
-    "util.js", "settings.js", "link.js", "decode.js", "screen.js", "send.js", "main.js",
+    "util.js", "settings.js", "icons.js", "link.js", "decode.js", "screen.js", "send.js", "pointer.js", "keys.js", "touch.js", "mouse.js",
+    "bars.js", "sound.js", "clip.js", "files.js", "windows.js", "menu.js", "main.js",
     "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];
 /// The scripts of the page, each after those it needs. They become one.
-const SCRIPTS: [&str; 7] = ["util.js", "settings.js", "link.js", "decode.js", "screen.js", "send.js", "main.js"];
+const SCRIPTS: [&str; 18] = [
+    "util.js", "settings.js", "icons.js", "link.js", "decode.js", "screen.js", "send.js", "pointer.js", "keys.js", "touch.js", "mouse.js",
+    "bars.js", "sound.js", "clip.js", "files.js", "windows.js", "menu.js", "main.js",
+];
 
 /// For the page that asks for the password.
 pub const RULES: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; \

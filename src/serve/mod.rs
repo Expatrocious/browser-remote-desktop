@@ -25,7 +25,7 @@ use crate::util::lock;
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use talk::Talk;
@@ -81,6 +81,8 @@ pub struct House {
     pub page: page::Page,
     pub hub: Hub,
     pub overview: tokio::sync::Mutex<()>,
+    /// somebody looks after the overview of all windows, which is open
+    looking: AtomicBool,
     pub clip: Option<Clip>,
     pub direct: quic::Direct,
     pointer: Option<Pointer>,
@@ -159,7 +161,7 @@ impl House {
             home: std::env::var_os("RD_HOME").map(PathBuf::from).unwrap_or_else(session::home).canonicalize()?,
             door: login::Door::new(places.password.clone(), Some(places.state.join("sessions.json"))),
             page: page::Page::new(std::env::var_os("RD_PAGE").map(PathBuf::from)),
-            hub: Hub::default(), overview: Default::default(), direct: Default::default(), next: AtomicU64::new(1), desk, hands,
+            hub: Hub::default(), overview: Default::default(), looking: AtomicBool::new(false), direct: Default::default(), next: AtomicU64::new(1), desk, hands,
         });
         *lock(&told) = Arc::downgrade(&house);
         Ok(house)
@@ -218,6 +220,31 @@ impl House {
             t.words(&copied(&Copied { old: true, ..c.clone() }));
         }
         self.follow_pointer();
+    }
+
+    /// All windows are shown, and somebody may end that on the desktop itself, by picking one: the pages hear of it at once.
+    pub fn watch_overview(self: &Arc<Self>) {
+        if self.looking.swap(true, Relaxed) {
+            return;
+        }
+        let house = self.clone();
+        tokio::spawn(async move {
+            let closed = Arc::new(tokio::sync::Notify::new());
+            let ring = closed.clone();
+            let ear = tokio::spawn(async move {
+                let _ = hypr::events(|what, _| if what == "closelayer" { ring.notify_one() }).await;
+            });
+            loop {
+                let _ = tokio::time::timeout(Duration::from_millis(400), closed.notified()).await;
+                let now = desktop::overview().await;
+                if now["open"] != true || house.hub.count() == 0 {
+                    house.looking.store(false, Relaxed);
+                    house.hub.tell(&now);
+                    break;
+                }
+            }
+            ear.abort();
+        });
     }
 
     /// Where else this page can reach us, and what lets it in there.
