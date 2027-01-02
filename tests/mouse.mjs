@@ -1,5 +1,5 @@
 // A mouse, a trackpad, a window of any size; and the buttons of our own for both.
-import { Checks, LAPTOP, PHONE, desktopPage, names, near, sleep, sum, withBoth } from './check.mjs';
+import { Checks, LAPTOP, PHONE, desktopPage, names, near, sleep, sum, until, withBoth } from './check.mjs';
 
 await withBoth(6203, async (s, b) => { await Promise.all([mouse(s, b), zoom(s, b), mixed(s, b)]); });
 
@@ -69,7 +69,7 @@ async function zoom(s, b) {
   c.is('and scrolls nothing', names(await p.did(), ['move']), []);
   // pushed against the edge
   const before = await view();
-  await p.mouse('mouseMoved', 1275, 200); await sleep(250);
+  await p.mouse('mouseMoved', 1275, 200); await until('it to slide', () => p.run(() => did.length > 5), 3000).catch(() => {});
   v = await view();
   c.ok('pushed against an edge, the picture slides on', v.x > before.x + 50, [before.x, v.x]);
   let d = await p.did();
@@ -110,8 +110,9 @@ async function mixed(s, b) {
   c.ok('fingers: our own pointer is drawn', await p.run(() => document.querySelector('#pointer').classList.contains('on') && !document.querySelector('.tab.type').hidden));
   await p.run(() => rd.screen.stage.dispatchEvent(new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 300, clientY: 300, bubbles: true })));
   c.ok('a mouse: the browser’s', await p.run(() => rd.byMouse && !document.querySelector('#pointer').classList.contains('on') && document.querySelector('.tab.type').hidden));
-  await p.touch('touchStart', [[500, 400]]); await p.touch('touchEnd', []);
-  c.ok('and fingers again', await p.run(() => !rd.byMouse && document.querySelector('#pointer').classList.contains('on') && !document.querySelector('.tab.type').hidden));
+  await p.touch('touchStart', [[500, 400]]);
+  c.is('and fingers again, as soon as one touches', await p.run(() => ({ byMouse: rd.byMouse, pointer: document.querySelector('#pointer').classList.contains('on'), noKeys: document.querySelector('.tab.type').hidden })), { byMouse: false, pointer: true, noKeys: false });
+  await p.touch('touchEnd', []);
   c.is('no errors', p.errors, []);
   c.end();
 }

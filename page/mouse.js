@@ -46,7 +46,7 @@ export class Mouse {
 
   ours(e) {
     if (e.pointerType === 'touch' || !this.rd.link.up) return false;
-    if (!this.rd.byMouse) { this.rd.byMouse = true; this.rd.ring('mouse', true); this.rd.pointer.place(); }
+    if (!this.rd.byMouse) { this.rd.byMouse = true; this.rd.ring('mouse', true); }
     return true;
   }
 

@@ -27,6 +27,7 @@ export class Pointer {
       if (wait > 0) this.told = setTimeout(take, wait); else take();
     });
     rd.link.on('state', () => this.place());
+    rd.on('mouse', () => this.place());
     rd.screen.on('view', () => this.place());
     rd.screen.on('size', () => this.place());
   }

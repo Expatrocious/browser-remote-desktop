@@ -72,10 +72,10 @@ try {
   check('errors on the page', p.errors, []);
   // started while the privacy screen is on, it shows the private copy by itself
   lab('ctl', 'output', 'create', 'headless', 'PRIVACY-LAB');
-  await sleep(300);
+  await until('the copy', () => /PRIVACY-LAB/.test(ctl('output-list')), 3000);
+  check('whoever looks already is not carried off', shown(), 'LAB');
   const late = await Server.start({ port: 6194, env: { RD_CONTROL: sock + '3' } });
   try { check('started behind the privacy screen', execFileSync('wayvncctl', ['-S', sock + '3', 'output-list'], { encoding: 'utf8' }).split('\n').find((l) => l.startsWith('*'))?.split(':')[0], '* PRIVACY-LAB'); } finally { await late.stop(); lab('ctl', 'output', 'remove', 'PRIVACY-LAB'); }
-  check('whoever looks at something else stays there', shown(), 'LAB');
   // without a desktop nothing is clicked just anywhere
   const none = await Server.start({ inLab: false, port: 6194, env: { RD_CONTROL: sock + '2' } });
   try {

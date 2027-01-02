@@ -78,7 +78,7 @@ impl Desk {
         let desk = Desk { ask, wake, state: Arc::default(), touched: Arc::default() };
         let mine = desk.clone();
         crate::util::part("screen", 2048 * 1024, move || {
-            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, no_video: None, left: None, warm: false, keep: std::env::var("RD_WARM").ok().and_then(|w| w.parse().ok()).unwrap_or(WARM), changed: Box::new(changed) }.run()
+            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, home: None, seen: None, again: 0.0, trouble: None, no_video: None, left: None, warm: false, keep: std::env::var("RD_WARM").ok().and_then(|w| w.parse().ok()).unwrap_or(WARM), changed: Box::new(changed) }.run()
         })?;
         Ok(desk)
     }
@@ -149,7 +149,10 @@ struct Thread {
     eyes: Option<Eyes>,
     va: Option<Rc<Va>>,
     viewers: Vec<Client>,
+    /// the monitor somebody asked for
     watch: Option<String>,
+    /// the one it looked at first: back there whenever it can be
+    home: Option<String>,
     /// the monitor the pages have pictures of
     seen: Option<String>,
     /// not before this moment another try to find the desktop
@@ -163,6 +166,13 @@ struct Thread {
     /// (`WARM`; the tests have less patience: RD_WARM)
     keep: f64,
     changed: Box<dyn Fn(&State) + Send>,
+}
+
+/// The monitor that was asked for. If it is not there: the one it began with (so whoever looks is not carried off when
+/// monitors come and go), a private copy (there is one only while the real monitors are covered), just the first one.
+fn which(all: &[Monitor], asked: &Option<String>, home: &Option<String>) -> Option<String> {
+    let there = |name: &Option<String>| all.iter().find(|m| Some(&m.name) == name.as_ref());
+    there(asked).or_else(|| there(home)).or_else(|| all.iter().find(|m| m.name.starts_with(COPY))).or(all.first()).map(|m| m.name.clone())
 }
 
 impl Thread {
@@ -317,12 +327,8 @@ impl Thread {
         Ok(true)
     }
 
-    /// The monitor that was asked for, or the first one if it is not there. (Before it a private copy: there is one only while
-    /// the real monitors are covered.)
     fn which(&self) -> Option<String> {
-        let all = self.eyes.as_ref()?.monitors();
-        let asked = all.iter().find(|m| Some(&m.name) == self.watch.as_ref());
-        asked.or_else(|| all.iter().find(|m| m.name.starts_with(COPY))).or(all.first()).map(|m| m.name.clone())
+        which(&self.eyes.as_ref()?.monitors(), &self.watch, &self.home)
     }
 
     /// Lets everybody know which monitors there are and which one is looked at (or would be, if somebody looked).
@@ -341,6 +347,9 @@ impl Thread {
         let Some(eyes) = &mut self.eyes else { return };
         if name == eyes.watching || name.is_none() || self.viewers.iter().all(|v| v.asleep) {
             return;
+        }
+        if self.home.is_none() && !name.as_ref().is_some_and(|n| n.starts_with(COPY)) {
+            self.home = name.clone();
         }
         // (what a page has is of no use for another monitor; after a sleep it is the same one, and still is)
         if name != self.seen {
@@ -459,5 +468,31 @@ impl Thread {
             wait = now();
         }
         Ok(wait)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_right_monitor() {
+        let all = |names: &[&str]| names.iter().map(|n| Monitor { name: n.to_string(), ..Default::default() }).collect::<Vec<_>>();
+        let pick = |names: &[&str], asked: &str, home: &str| {
+            let some = |n: &str| (!n.is_empty()).then(|| n.to_string());
+            which(&all(names), &some(asked), &some(home)).unwrap_or_default()
+        };
+        assert_eq!(pick(&[], "", ""), "");
+        assert_eq!(pick(&["A", "B"], "", ""), "A");
+        assert_eq!(pick(&["A", "B"], "B", "A"), "B");
+        // begun behind the privacy screen: the copy, not the covered one
+        assert_eq!(pick(&["A", "PRIVACY-A"], "", ""), "PRIVACY-A");
+        // whoever looks already is not carried off by it
+        assert_eq!(pick(&["A", "PRIVACY-A"], "", "A"), "A");
+        // monitors that sleep go and come back in another order
+        assert_eq!(pick(&["B"], "", "A"), "B");
+        assert_eq!(pick(&["B", "A"], "", "A"), "A");
+        // the one asked for is gone for now
+        assert_eq!(pick(&["A", "B"], "C", "B"), "B");
     }
 }
