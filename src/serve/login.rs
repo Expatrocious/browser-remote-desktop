@@ -2,7 +2,7 @@
 //! tickets that carry a session over to the second connection of a page.
 
 use super::passkey::{self, Key};
-use crate::util::{self, base64, base64_url, clock, from_base64, hex, lock, secret, sha256};
+use crate::util::{self, base64, base64_url, clock, from_base64, hex, lock, say, secret, sha256};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -338,7 +338,7 @@ pub fn ask_for_password(file: &Path, generate: bool) -> Result<()> {
         let word = secret()[..20].to_owned();
         set_password(file, &word)?;
         write_private(&first, format!("{word}\n").as_bytes())?;
-        println!("A random password lies in {}", first.display());
+        say(&format!("A random password lies in {}", first.display()));
         return Ok(());
     }
     let word = quietly("New remote desktop password: ")?;
@@ -350,7 +350,7 @@ pub fn ask_for_password(file: &Path, generate: bool) -> Result<()> {
     }
     set_password(file, &word)?;
     let _ = std::fs::remove_file(first);
-    println!("The password is changed. Every browser has to sign in again, and Face ID has to be turned on again.");
+    say("The password is changed. Every browser has to sign in again, and Face ID has to be turned on again.");
     Ok(())
 }
 
@@ -371,7 +371,7 @@ fn quietly(question: &str) -> Result<String> {
     let got = std::io::stdin().read_line(&mut line);
     if hidden {
         unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &old) };
-        println!();
+        say("");
     }
     got?;
     Ok(line.trim_end_matches(['\n', '\r']).to_owned())

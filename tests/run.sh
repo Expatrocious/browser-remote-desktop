@@ -12,7 +12,7 @@ side() { local jobs=() names=(); for n in "$@"; do (case $n in rust) cargo test 
   for i in "${!jobs[@]}"; do wait "${jobs[$i]}" || bad=1; cat "$say/${names[$i]}"; grep -q "FAILED\|BROKE OFF" "$say/${names[$i]}" && bad=1; done; }
 cargo build -q --release 2>/dev/null || { cargo build --release; exit 1; }
 "$LAB" ctl version > /dev/null 2>&1 || { echo "the lab's desktop does not run: $LAB start"; exit 1; }
-if [[ ${1:-page} == page ]]; then side bundle install fingers staying; side keyboard mouse menu face; side rust; fi
-if [[ ${1:-desk} == desk ]]; then for n in asleep hands follow plain control direct; do [[ -f tests/$n.mjs ]] && side $n; done; fi
+if [[ ${1:-page} == page ]]; then side bundle install fingers staying; side keyboard mouse menu face; side rust sound; fi
+if [[ ${1:-desk} == desk ]]; then for n in asleep hands follow plain control direct webkit; do [[ -f tests/$n.mjs ]] && side $n; done; fi
 (( bad )) && echo "NOT ALL RIGHT, $((SECONDS - began)) s" || echo "ALL RIGHT, $((SECONDS - began)) s"
 exit $bad

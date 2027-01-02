@@ -1,5 +1,5 @@
 // The control socket: wayvnc's own tool has to understand it, and our commands have to do what they say.
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { readFileSync, rmSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { Browser, until, sleep } from './browser.mjs';
@@ -76,8 +76,13 @@ try {
   check('whoever looks already is not carried off', shown(), 'LAB');
   const late = await Server.start({ port: 6194, env: { RD_CONTROL: sock + '3' } });
   try { check('started behind the privacy screen', execFileSync('wayvncctl', ['-S', sock + '3', 'output-list'], { encoding: 'utf8' }).split('\n').find((l) => l.startsWith('*'))?.split(':')[0], '* PRIVACY-LAB'); } finally { await late.stop(); lab('ctl', 'output', 'remove', 'PRIVACY-LAB'); }
+  // asked in the very moment it starts; and whoever stops reading is no reason to break down
+  const at = { encoding: 'utf8', env: { ...process.env, RD_CONTROL: sock + '2', P: PROGRAM } };
+  const early = new Promise((yes) => execFile(PROGRAM, ['status'], at, (e, out) => yes(e ? e.message : out.trim().split('\n').at(-1))));
   // without a desktop nothing is clicked just anywhere
   const none = await Server.start({ inLab: false, port: 6194, env: { RD_CONTROL: sock + '2' } });
+  check('asked while it starts', await early, 'nobody is connected');
+  check('cut off', execFileSync('bash', ['-c', '{ "$P" help; echo $? >&2; } 2>&1 > >(exec >&-; sleep 0.1)'], at).trim(), '0');
   try {
     const refused = (...a) => { try { execFileSync(PROGRAM, a, { stdio: 'pipe', encoding: 'utf8', env: { ...process.env, RD_CONTROL: sock + '2' } }); return ''; } catch (e) { return e.stderr.trim(); } };
     check('without a desktop', refused('click', '10', '10'), 'there is no desktop');

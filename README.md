@@ -122,7 +122,7 @@ cargo test --lib          # the parts for themselves
 tests/run.sh              # everything, with real browsers on a second desktop
 ```
 
-`tests/run.sh` needs `chromium`, `node` and a second, invisible desktop to play with, so that it never touches yours: `RD_LAB` names a command that runs programs there (`run`, `bg`), presses its keys (`keys`), moves its mouse (`mouse`), asks its window manager (`ctl`) and takes its picture (`shot`). `tests/install.sh` tries the installer in a home folder of its own.
+`tests/run.sh` needs `chromium`, `node` and a second, invisible desktop to play with, so that it never touches yours: `RD_LAB` names a command that runs programs there (`run`, `bg`), presses its keys (`keys`), moves its mouse (`mouse`), asks its window manager (`ctl`) and takes its picture (`shot`). `tests/install.sh` tries the installer in a home folder of its own. Where WebKitGTK is installed, the page is also tried in Safari's engine.
 
 ## Uninstall
 

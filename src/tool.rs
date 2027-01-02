@@ -1,6 +1,6 @@
 //! What can be done from a terminal on this computer: see who is connected, move the pointer, type, let others in.
 
-use crate::serve::control::ask;
+use crate::{serve::control::ask, util::say};
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
 use std::process::{Command, Stdio};
@@ -56,10 +56,10 @@ pub fn text(words: &str) -> Result<()> {
 
 pub fn status() -> Result<()> {
     let (s, _) = crate::check::answers()?;
-    println!("Remote Desktop {} shows {}", s["version"].as_str().unwrap_or("?"), s["watching"].as_str().unwrap_or("no monitor yet"));
+    say(&format!("Remote Desktop {} shows {}", s["version"].as_str().unwrap_or("?"), s["watching"].as_str().unwrap_or("no monitor yet")));
     let pages = s["pages"].as_array().cloned().unwrap_or_default();
     if pages.is_empty() {
-        println!("nobody is connected");
+        say("nobody is connected");
     }
     for p in pages {
         let what = match p["codec"].as_str().unwrap_or("") {
@@ -67,8 +67,8 @@ pub fn status() -> Result<()> {
             "jpeg" => "plain pictures",
             _ => "H.264 video",
         };
-        println!("  page {}: {}, {what}, {:.0} ms away, {:.0} Mbit/s{}", p["id"], p["way"].as_str().unwrap_or("?"), p["trip"].as_f64().unwrap_or(0.0),
-            p["rate"].as_f64().unwrap_or(0.0), if p["sound"] == true { ", with sound" } else { "" });
+        say(&format!("  page {}: {}, {what}, {:.0} ms away, {:.0} Mbit/s{}", p["id"], p["way"].as_str().unwrap_or("?"), p["trip"].as_f64().unwrap_or(0.0),
+            p["rate"].as_f64().unwrap_or(0.0), if p["sound"] == true { ", with sound" } else { "" }));
     }
     Ok(())
 }
@@ -109,7 +109,7 @@ pub fn publish(who: &str) -> Result<()> {
         "off" => {
             quietly(&["funnel", "--https=443", "off"]);
             quietly(&["serve", "--https=443", "off"]);
-            println!("The remote desktop is no longer published.");
+            say("The remote desktop is no longer published.");
         }
         "status" => {}
         _ => bail!("{PUBLISH}"),

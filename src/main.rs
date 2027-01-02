@@ -1,6 +1,6 @@
 use anyhow::{Result, bail};
 use remote_desktop::serve::{self, Places, login};
-use remote_desktop::{check, tool};
+use remote_desktop::{check, tool, util::say};
 
 const HELP: &str = "remote-desktop: your desktop in any browser
 
@@ -49,11 +49,11 @@ fn run() -> Result<()> {
         ["type", words] => tool::text(words),
         [what @ ("click" | "rclick" | "dclick" | "move" | "scroll" | "drag"), ref rest @ ..] => tool::pointer(what, rest),
         ["--version"] => {
-            println!("remote-desktop {}", env!("CARGO_PKG_VERSION"));
+            say(&format!("remote-desktop {}", env!("CARGO_PKG_VERSION")));
             Ok(())
         }
         [] | ["help" | "--help" | "-h"] => {
-            println!("{HELP}");
+            say(HELP);
             Ok(())
         }
         _ => bail!("{HELP}"),

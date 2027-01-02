@@ -4,7 +4,7 @@
 use crate::screen::codec::Codec;
 use crate::screen::desk::{Ask, Desk, Event};
 use crate::serve::{Places, control, desktop, line::Line};
-use crate::{input::keymap, session, sound};
+use crate::{input::keymap, session, sound, util::say};
 use anyhow::{Result, anyhow, bail};
 use serde_json::Value;
 use std::io::{Read as _, Write as _};
@@ -86,7 +86,7 @@ pub fn run() -> Result<()> {
     let mut bad = false;
     let mut say = |sign: char, what: &str, words: String| {
         bad |= sign == '✗';
-        println!("{sign} {what:<16} {words}");
+        say(&format!("{sign} {what:<16} {words}"));
     };
     let state = answers();
     match &state {

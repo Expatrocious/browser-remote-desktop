@@ -161,11 +161,22 @@ async fn do_step(hands: &Hands, m: &Monitor, step: &Value) -> Result<()> {
     Ok(())
 }
 
+/// A line to the running program. (Right after its start it takes a moment until it listens.)
+fn reach(path: &std::path::Path) -> std::io::Result<std::os::unix::net::UnixStream> {
+    let began = std::time::Instant::now();
+    loop {
+        match std::os::unix::net::UnixStream::connect(path) {
+            Err(_) if began.elapsed() < Duration::from_secs(2) => std::thread::sleep(Duration::from_millis(30)),
+            r => return r,
+        }
+    }
+}
+
 /// Asks the running program, from another one on this computer.
 pub fn ask(method: &str, params: Value) -> Result<Value> {
     use std::io::{Read as _, Write as _};
     let path = place();
-    let mut s = std::os::unix::net::UnixStream::connect(&path).with_context(|| format!("the remote desktop is not running (nothing at {})", path.display()))?;
+    let mut s = reach(&path).with_context(|| format!("the remote desktop is not running (nothing at {})", path.display()))?;
     s.set_read_timeout(Some(Duration::from_secs(60)))?;
     s.write_all(json!({ "method": method, "params": params }).to_string().as_bytes())?;
     let (mut all, mut part) = (Vec::new(), [0u8; 16384]);
