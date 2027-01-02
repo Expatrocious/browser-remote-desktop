@@ -48,7 +48,8 @@ pub struct Arrived {
 impl Line {
     /// `hint`: what the same browser measured the last time, bytes a millisecond.
     pub fn new(hint: Option<f32>) -> Line {
-        let rate = hint.filter(|r| r.is_finite()).map_or(3000.0, |r| (r as f64 * 0.8).clamp(150.0, 20_000.0));
+        // (careful: it may be somewhere else by now)
+        let rate = hint.filter(|r| r.is_finite()).map_or(3000.0, |r| (r as f64 * 0.6).clamp(1000.0, 10_000.0));
         Line {
             rate, sent: 0, there: 0, busy: 0.0, flights: VecDeque::new(), trips: (f64::MAX, f64::MAX), turned: 0.0,
             samples: VecDeque::new(), eased: 0.0, behind: 0,
@@ -133,6 +134,27 @@ impl Line {
         // The last byte that is there passed the narrowest place half a round trip or more ago. What is still on its
         // way passes after it, one behind the other.
         self.busy = now - self.trip() + self.in_flight() as f64 / self.rate;
+    }
+
+    /// So much is there, as we hear by the way (and maybe late). Is that news?
+    pub fn there(&mut self, now: f64, total: u64) -> bool {
+        if total <= self.there || total > self.sent {
+            return false;
+        }
+        self.there = total;
+        while self.flights.front().is_some_and(|f| f.end <= total) {
+            self.flights.pop_front();
+        }
+        self.busy = self.busy.min(now + self.in_flight() as f64 / self.rate);
+        true
+    }
+
+    /// This part of what was sent lately got lost: a narrow place that lets nothing wait, but throws it away.
+    pub fn lost(&mut self, part: f64) {
+        if part > 0.06 {
+            self.rate = (self.rate * (1.0 - part.min(0.3))).max(100.0);
+            self.samples.clear();
+        }
     }
 
     /// So many pictures wait for the browser to unpack them.

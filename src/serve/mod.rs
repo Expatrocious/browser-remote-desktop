@@ -7,6 +7,7 @@ pub mod http;
 pub mod line;
 pub mod login;
 pub mod page;
+pub mod quic;
 pub mod talk;
 pub mod theme;
 pub mod wish;
@@ -81,6 +82,7 @@ pub struct House {
     pub hub: Hub,
     pub overview: tokio::sync::Mutex<()>,
     pub clip: Option<Clip>,
+    pub direct: quic::Direct,
     pointer: Option<Pointer>,
     sound: Option<Sound>,
     next: AtomicU64,
@@ -157,7 +159,7 @@ impl House {
             home: std::env::var_os("RD_HOME").map(PathBuf::from).unwrap_or_else(session::home).canonicalize()?,
             door: login::Door::new(places.password.clone(), Some(places.state.join("sessions.json"))),
             page: page::Page::new(std::env::var_os("RD_PAGE").map(PathBuf::from)),
-            hub: Hub::default(), overview: Default::default(), next: AtomicU64::new(1), desk, hands,
+            hub: Hub::default(), overview: Default::default(), direct: Default::default(), next: AtomicU64::new(1), desk, hands,
         });
         *lock(&told) = Arc::downgrade(&house);
         Ok(house)
@@ -219,8 +221,8 @@ impl House {
     }
 
     /// Where else this page can reach us, and what lets it in there.
-    pub fn second_way(&self, _session: &str) -> Value {
-        Value::Null
+    pub fn second_way(&self, session: &str) -> Value {
+        self.direct.ticket(self, session)
     }
 
     /// Shows something on the desktop itself.
@@ -259,6 +261,7 @@ pub async fn run(places: Places) -> Result<()> {
     // Only this computer can knock here. Others come through Tailscale's own door, which knows who they are.
     let door = tokio::net::TcpListener::bind(("127.0.0.1", places.port)).await.with_context(|| format!("port {}", places.port))?;
     tokio::spawn(control::listen(house.clone()));
+    tokio::spawn(quic::keep(house.clone()));
     eprintln!("remote desktop on http://127.0.0.1:{}", places.port);
     loop {
         match door.accept().await {

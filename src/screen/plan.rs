@@ -15,8 +15,10 @@ pub const GOOD: u8 = 24;
 pub const COARSE: u8 = 38;
 /// The browser has nothing there yet, or something that is no longer true.
 const NOTHING: u8 = 255;
-/// So long a place has to keep still before it is made sharp, in milliseconds.
-const REST: u32 = 90;
+/// So long a place has to keep still before it is made sharp, in milliseconds: after something that changed once, and
+/// where changes follow each other.
+const REST: u32 = 38;
+const LONG_REST: u32 = 90;
 /// What a quick picture may look like: on a phone hardly to be told from a sharp one.
 const QUICK: u8 = 28;
 
@@ -30,6 +32,13 @@ struct Tile {
     waits: bool,
     detail: u32,
     changed: u32,
+}
+
+impl Tile {
+    /// From when on it is worth making it sharper.
+    fn rests(&self) -> u32 {
+        self.changed.wrapping_add(if self.run == 0 { REST } else { LONG_REST })
+    }
 }
 
 /// A rectangle of the desktop in pixels: left, top, right, bottom.
@@ -148,7 +157,7 @@ impl Plan {
             if t.waits {
                 Some(now)
             } else if t.q > SHARP && t.q != NOTHING {
-                Some((t.changed + REST).max(now))
+                Some(t.rests().max(now))
             } else {
                 None
             }
@@ -218,7 +227,7 @@ impl Plan {
                 }
                 for i in 0..self.tiles.len() {
                     let t = &self.tiles[i];
-                    if kind[i] != 0 || t.q <= limit || t.q == NOTHING || m.now.wrapping_sub(t.changed) < REST || self.seen(i, m.view) != inside {
+                    if kind[i] != 0 || t.q <= limit || t.q == NOTHING || m.now < t.rests() || self.seen(i, m.view) != inside {
                         continue;
                     }
                     let c = t.detail as f32 * cost(aim) * 0.77 * self.learned[BETTER];
@@ -433,10 +442,10 @@ mod tests {
         assert!((32..=36).contains(&o.q), "{}", o.q);
         assert!(o.guess <= 251_000);
         f.fill(Found::new(false, 3700));
-        assert_eq!(p.order(&f, &may, None, &at(50, 250_000)), None);      // too early
-        assert_eq!(p.wants(50), Some(90));
+        assert_eq!(p.order(&f, &may, None, &at(20, 250_000)), None);      // too early
+        assert_eq!(p.wants(20), Some(REST));
         // step by step, never more than there is room for, first good, then perfect
-        let (mut now, mut steps, mut last) = (90, 0, 0.0);
+        let (mut now, mut steps, mut last) = (REST, 0, 0.0);
         while let Some(o) = p.order(&f, &may, None, &at(now, 250_000)) {
             assert!(o.regions.len() <= 32 && o.better > 0 && o.guess < 260_000, "{o:?}");
             assert!(p.sharp() >= last);
@@ -448,6 +457,15 @@ mod tests {
         assert_eq!(p.sharp(), 1.0);
         assert!(steps >= 4, "{steps}");
         assert_eq!(p.wants(now), None);
+    }
+
+    #[test]
+    fn what_keeps_changing_is_left_alone_for_longer() {
+        let (mut p, mut f, may) = desk();
+        f.fill(Found::new(true, 3700));
+        p.order(&f, &may, None, &at(0, 250_000)).unwrap();
+        p.order(&f, &may, None, &at(40, 250_000)).unwrap();
+        assert_eq!(p.wants(50), Some(40 + LONG_REST));
     }
 
     #[test]

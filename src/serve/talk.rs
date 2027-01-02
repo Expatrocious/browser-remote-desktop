@@ -88,6 +88,7 @@ struct Queue {
 #[derive(Default)]
 pub struct Way {
     bell: Notify,
+    pieces: Notify,
     off: AtomicBool,
     /// it may lose what is marked as loose, rather than hold up everything after it
     loose: bool,
@@ -127,7 +128,9 @@ impl Talk {
     }
 
     fn ring(&self) {
-        lock(&self.way).bell.notify_one();
+        let way = lock(&self.way);
+        way.bell.notify_one();
+        way.pieces.notify_one();
     }
 
     /// From now on everything goes this way; the one before gets nothing more.
@@ -136,7 +139,7 @@ impl Talk {
         let old = std::mem::replace(&mut *lock(&self.way), new.clone());
         old.off.store(true, Relaxed);
         old.bell.notify_one();
-        new.bell.notify_one();
+        self.ring();
         new
     }
 
@@ -283,26 +286,41 @@ impl Talk {
         self.ring();
     }
 
-    /// The next thing to send over this way, if there is one and the line has room for it.
-    pub fn next(&self, way: &Arc<Way>) -> Option<Out> {
+    /// The next small message to send over this way.
+    pub fn next_small(&self, way: &Arc<Way>) -> Option<Out> {
+        if !self.is_on(way) {
+            return None;
+        }
+        lock(&self.queue).small.pop_front().map(|(data, loose)| Out::Small { data, loose })
+    }
+
+    /// The next piece of a picture, if the line has room for it.
+    pub fn next_piece(&self, way: &Arc<Way>) -> Option<Vec<u8>> {
         if !self.is_on(way) {
             return None;
         }
         let mut q = lock(&self.queue);
-        if let Some((data, loose)) = q.small.pop_front() {
-            return Some(Out::Small { data, loose });
-        }
         q.big.front()?;
         if !lock(&self.line).open(q.unsent) {
             return None;
         }
         let (data, n) = q.big.pop_front()?;
         q.unsent -= n as u64;
-        Some(Out::Piece(data))
+        Some(data)
     }
 
+    /// What goes next over a way on which everything goes one behind the other.
+    pub fn next(&self, way: &Arc<Way>) -> Option<Out> {
+        self.next_small(way).or_else(|| self.next_piece(way).map(Out::Piece))
+    }
+
+    /// There may be something to send.
     pub async fn rung(&self, way: &Arc<Way>) {
         way.bell.notified().await;
+    }
+
+    pub async fn rung_piece(&self, way: &Arc<Way>) {
+        way.pieces.notified().await;
     }
 
     /// A message of the page.
@@ -332,7 +350,14 @@ impl Talk {
                 if let Some((at, _)) = rest.split_first_chunk::<4>() {
                     // (the stamp has steps of a tenth of a millisecond and starts over after days)
                     let gone = ((t * 10.0) as u64 as u32).wrapping_sub(u32::from_le_bytes(*at)) as f64 / 10.0;
-                    lock(&self.line).trip_was(t, t - gone);
+                    let mut l = lock(&self.line);
+                    l.trip_was(t, t - gone);
+                    // (and how much of the pictures is there, should the message about that have got lost)
+                    if let Some(total) = rest[4..].first_chunk::<8>() && l.there(t, f64::from_le_bytes(*total) as u64) {
+                        drop(l);
+                        self.ring();
+                        house.desk.nudge();
+                    }
                 }
             }
             from_page::ARRIVED if rest.len() >= 17 => {
@@ -397,10 +422,11 @@ impl Talk {
                     return;
                 }
             }
-            let trip = lock(&self.line).trip().min(6000.0);
+            let (trip, rate) = { let l = lock(&self.line); (l.trip().min(6000.0), l.rate()) };
             let mut d = vec![to_page::PING];
             d.extend(((t * 10.0) as u64 as u32).to_le_bytes());
             d.extend(((trip * 10.0) as u16).to_le_bytes());
+            d.extend(((rate / 10.0) as u16).to_le_bytes());
             self.small(d, true);
             // While something goes on, something is sent every tenth of a second: after a fifth of one without anything,
             // a TCP connection forgets how much the line carries and starts small again.
@@ -445,6 +471,12 @@ pub async fn over_websocket<S: AsyncRead + AsyncWrite + Unpin>(house: Arc<House>
                 if piece {
                     break;          // then look again whether something small came meanwhile
                 }
+            }
+            if buf.is_empty() && !talk.is_on(&way) {
+                // the conversation has moved to another way: this was the last word here, and the page closes it
+                ws::put(&mut buf, ws::BYTES, &[&[to_page::WORDS], br#"{"k":"over"}"#]);
+                let _ = w.write_all(&buf).await;
+                std::future::pending::<()>().await;
             }
             if buf.is_empty() {
                 talk.rung(&way).await;
