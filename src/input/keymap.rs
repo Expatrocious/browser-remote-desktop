@@ -56,6 +56,8 @@ const INERT: [u8; 22] = [126, 128, 158, 160, 169, 175, 176, 177, 182, 190, 209, 
 const KEEP: [&str; 7] = ["LVL3", "LVL5", "ALT", "META", "SUPR", "HYPR", "MDSW"];
 const BRACKETS: [&str; 2] = ["I187", "I188"];
 const GROUPS: usize = 4;
+/// The keys every US keyboard has (no number pad): what lies on them is typed there.
+const BLOCK: std::ops::RangeInclusive<u32> = 10..=65;
 
 /// The characters, the most important first: they get the plainest places.
 fn characters() -> Vec<char> {
@@ -193,7 +195,8 @@ impl Keymap {
             .filter(|(k, n)| (!known(*k) || BRACKETS.contains(&&**n)) && !KEEP.contains(&&**n))
             .filter(|(k, _)| (0..plain.levels(*k, 0)).any(|l| plain.syms(*k, 0, l).iter().any(|s| plain.character(*s).is_some()))).collect();
         let gone: HashSet<u32> = empty.iter().map(|e| e.0).collect();
-        let on_real: HashSet<char> = (9..=255).filter(|k| known(*k) && !gone.contains(k) && !INERT.contains(&(*k as u8)))
+        // (only the block everybody has counts, see below: the key beside the left Shift is missing on many keyboards)
+        let on_real: HashSet<char> = BLOCK.filter(|k| known(*k) && !gone.contains(k))
             .flat_map(|k| (0..plain.levels(k, 0)).flat_map(|l| plain.syms(k, 0, l)).collect::<Vec<_>>()).filter_map(|s| plain.character(s)).collect();
 
         // fill group by group, the plainest levels first: Mod5, then Mod3
@@ -249,7 +252,7 @@ impl Keymap {
                 }
             }
         };
-        find(0, &mut (10..=65).filter(|k| known(*k)));          // the block everybody has; no number pad
+        find(0, &mut BLOCK.filter(|k| known(*k)));
         for g in 0..groups as u32 {
             find(g, &mut keys.iter().map(|k| k.0));
         }
@@ -410,7 +413,7 @@ mod tests {
         assert_eq!(strokes[&'A'], Stroke { key: 30, mods: 1, group: 0 });
         assert_eq!(strokes[&'$'], Stroke { key: 5, mods: 1, group: 0 });
         assert_eq!(strokes[&'('].key, 10);
-        assert!(strokes.len() > 440);
+        assert!(characters().iter().all(|c| strokes.contains_key(c)));
         // the extra ones never lie where a shortcut of the window manager could be
         for (c, s) in strokes.iter().filter(|(_, s)| INERT.contains(&((s.key + 8) as u8))) {
             assert!(s.mods & 0xa0 != 0, "{c} {s:?}");

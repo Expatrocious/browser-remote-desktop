@@ -42,7 +42,10 @@ async function keys(p) {
   await sleep(1100);
   await p.run(() => rd.send.click(0, 0.5, 0.5)); await sleep(200);
   const typed = () => readFileSync(HOME + '/typed', 'utf8');
-  const all = 'Hello, World! $ ( ) [ ] { } @ # ~ | \\ "quotes" €£¥•¢ éÉñ Привет ёЁ ½ → ✓ ♥';
+  // (everything a phone's keyboards have, and more: see characters() in src/input/keymap.rs)
+  const span = (a, b, not = '') => Array.from({ length: b - a + 1 }, (_, i) => String.fromCodePoint(a + i)).filter((x) => !not.includes(x)).join('');
+  const all = 'Hello, World! ' + [...new Set(span(0x20, 0x7e) + '€£¥•¢₩₽₹…–—°§¿¡«»‰‹›≠≈±©®™×÷·¶†‡≤≥∞√−πµЄєІіЇїҐґЎў₺₪₫₦₱₴₸₿₡₲₵₭₮₼₾₣₤₧฿¤←↑→↓✓✗Ёё№' + span(0x410, 0x44f) + span(0xa0, 0xff, '\u00ad')
+    + '‼⁄‒―∑∆∂∫∈∅∩∪≡∀∃Ω℃℉⅓⅔⅛⅜⅝⅞⁰⁴⁵⁶⁷⁸⁹' + span(0x100, 0x17f, 'ĲĳĸĿŀŉſ') + '↔↕⇐⇒⇔★☆◦‣●○■□♪♫♠♣♥♦')].join('');
   await p.run((t) => rd.send.text(t), all);
   await c.soon('every character as it was written', () => typed() === all || typed());
   await p.run(() => { for (const [k, d] of [[29, 1], [30, 1], [30, 0], [29, 0], [42, 1], [48, 1], [48, 0], [42, 0], [46, 1], [46, 0], [103, 1], [103, 0]]) rd.send.key(k, !!d); });
