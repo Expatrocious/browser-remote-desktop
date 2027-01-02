@@ -1,4 +1,5 @@
 pub mod bits;
+pub mod codec;
 pub mod desk;
 pub mod eyes;
 pub mod gpu;
@@ -6,5 +7,6 @@ pub mod motion;
 pub mod plan;
 pub mod pointer;
 pub mod shape;
+pub mod stills;
 pub mod va;
 pub mod viewer;

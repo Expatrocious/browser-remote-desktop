@@ -7,7 +7,7 @@ use super::{House, wish, ws};
 use crate::input::packet::Packet;
 use crate::screen::desk::{Ask, Event};
 use crate::screen::shape::Shape;
-use crate::screen::va::Codec;
+use crate::screen::codec::Codec;
 use crate::screen::viewer::Picture;
 use crate::session::now;
 use crate::sound;
@@ -404,6 +404,9 @@ impl Talk {
             Event::Trouble(why) => talk.words(&json!({ "k": "trouble", "why": why })),
         });
         house.desk.ask(Ask::Join { id: self.id, codec, line: self.line.clone(), mark: self.mark.clone(), out });
+        if hello["saver"] == true {
+            house.desk.ask(Ask::Saver(self.id, true));
+        }
         house.joined(self);
     }
 
@@ -439,7 +442,7 @@ impl Talk {
     }
 }
 
-/// The first kind of video the page names that we can make.
+/// The first kind of picture the page names that we can make.
 pub fn codec(names: &Value) -> Codec {
     names.as_array().into_iter().flatten().filter_map(|n| Codec::named(n.as_str()?)).find(|c| c.works()).unwrap_or(Codec::H264)
 }

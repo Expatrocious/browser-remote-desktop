@@ -74,7 +74,7 @@ export class Link extends Bell {
     const w = { kind: 'web', began: now(), heard: now(), talk: { next: 0, early: new Map(), total: 0 } };
     const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/talk`);
     ws.binaryType = 'arraybuffer';
-    ws.onopen = () => w.send(this.words({ do: 'hello', codecs: this.codecs(), rate: settings.get('rate') || undefined }));
+    ws.onopen = () => w.send(this.words({ do: 'hello', codecs: this.codecs(), rate: settings.get('rate') || undefined, saver: settings.get('saver') || undefined }));
     ws.onmessage = (e) => this.hear(w, new DataView(e.data));
     ws.onclose = () => this.lost(w);
     w.send = (data) => { if (ws.readyState === 1) ws.send(data); };

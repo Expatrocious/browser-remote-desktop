@@ -2,8 +2,10 @@
 //! pictures their line can take.
 
 use super::eyes::{Eyes, Monitor};
+use super::gpu::Gpu;
+use super::codec::Codec;
 use super::plan::{Area, Moment};
-use super::va::{Codec, Va};
+use super::va::Va;
 use super::viewer::{Picture, Viewer};
 use crate::serve::line::Line;
 use crate::session::{self, now};
@@ -24,6 +26,8 @@ pub enum Ask {
     Speaks(u64, Codec),
     /// The part of the desktop that is on the other screen.
     View(u64, Option<Area>),
+    /// Use fewer bytes: coarser while things move, and not so many pictures.
+    Saver(u64, bool),
     /// Nobody looks at this page at the moment: no pictures until it is woken.
     Sleep(u64, bool),
     /// Look at this monitor.
@@ -71,7 +75,7 @@ impl Desk {
         let desk = Desk { ask, wake, state: Arc::default(), touched: Arc::default() };
         let mine = desk.clone();
         crate::util::part("screen", 2048 * 1024, move || {
-            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, changed: Box::new(changed) }.run()
+            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, no_video: None, changed: Box::new(changed) }.run()
         })?;
         Ok(desk)
     }
@@ -108,8 +112,29 @@ struct Client {
     /// the desktop has a picture this browser was not asked about yet
     news: bool,
     asleep: bool,
+    saver: bool,
+    /// when its last picture was made
+    made: f64,
     /// failures in a row
     bad: u32,
+}
+
+/// Time between two pictures for those who want to save bytes.
+const SLOWLY: f64 = 1000.0 / 30.0;
+/// After so many failures in a row another way is tried.
+const ENOUGH: u32 = 5;
+
+impl Client {
+    /// When there is something to do for it even if the desktop rests.
+    fn wants(&self) -> f64 {
+        self.chain.as_ref().and_then(|c| c.wants(now() as u32, self.view, self.saver)).map_or(f64::INFINITY, |w| w as f64)
+    }
+}
+
+/// The video part of the chip. `RD_VIDEO=off`: as if there were none.
+fn video_part(gpu: &Gpu) -> Result<Rc<Va>> {
+    anyhow::ensure!(std::env::var("RD_VIDEO").as_deref() != Ok("off"), "switched off");
+    Va::open(gpu.node.as_fd())
 }
 
 struct Thread {
@@ -124,6 +149,8 @@ struct Thread {
     /// not before this moment another try to find the desktop
     again: f64,
     trouble: Option<String>,
+    /// why this computer makes no video, if it has been said already
+    no_video: Option<String>,
     changed: Box<dyn Fn(&State) + Send>,
 }
 
@@ -197,7 +224,7 @@ impl Thread {
 
     fn listen(&mut self, a: Ask) {
         match a {
-            Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, asleep: false, bad: 0 }),
+            Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, asleep: false, saver: false, made: 0.0, bad: 0 }),
             Ask::Leave(id) => self.viewers.retain(|v| v.id != id),
             Ask::Again(id) => {
                 if let Some(v) = self.viewer(id) {
@@ -215,6 +242,11 @@ impl Thread {
             Ask::View(id, area) => {
                 if let Some(v) = self.viewer(id) {
                     v.view = area;
+                }
+            }
+            Ask::Saver(id, on) => {
+                if let Some(v) = self.viewer(id) {
+                    v.saver = on;
                 }
             }
             Ask::Sleep(id, asleep) => {
@@ -297,27 +329,43 @@ impl Thread {
         for v in self.viewers.iter_mut().filter(|v| !v.asleep) {
             let t = now();
             // something new, or something that could be better?
-            let due = if v.news || v.chain.is_none() { t } else { v.chain.as_ref().and_then(|c| c.wants(t as u32)).map_or(f64::INFINITY, |w| w as f64) };
+            let due = if v.news || v.chain.is_none() { t } else { v.wants() };
             if due == f64::INFINITY {
                 continue;
             }
             let (free, moment, rate) = {
                 let l = v.line.lock().unwrap_or_else(|e| e.into_inner());
                 let active = (t as u32).wrapping_sub(self.desk.touched.load(Ordering::Relaxed)) < 400;
-                (l.free_at(), Moment { now: t as u32, quick: l.quick(), room: l.room(), spare: l.spare(active), view: v.view }, l.rate())
+                (l.free_at(), Moment { now: t as u32, quick: l.quick(), room: l.room(), spare: l.spare(active), view: v.view, saver: v.saver }, l.rate())
             };
-            let begin = due.max(free);
+            let begin = due.max(free).max(if v.saver { v.made + SLOWLY } else { 0.0 });
             if begin > t {
                 wait = wait.min(begin);
                 continue;
             }
             let made = (|| -> Result<bool> {
                 if v.chain.as_ref().is_none_or(|c| c.size != size) {
-                    if self.va.is_none() {
-                        self.va = Some(Va::open(gpu.node.as_fd())?);
-                    }
-                    let va = self.va.as_ref().expect("opened above");
-                    v.chain = Some(Viewer::new(&gpu, va, v.codec, size)?);
+                    let video = if v.codec == Codec::Jpeg { None } else {
+                        let made = match &self.va {
+                            Some(va) => Ok(va.clone()),
+                            None => video_part(&gpu),
+                        }.and_then(|va| { self.va = Some(va.clone()); Viewer::video(&gpu, &va, v.codec, size) });
+                        match made {
+                            Ok(c) => Some(c),
+                            Err(e) if gpu.lost() => return Err(e),
+                            Err(e) => {
+                                // it is a little slower that way, but it works
+                                let why = format!("{e:#}");
+                                if self.no_video.as_ref() != Some(&why) {
+                                    eprintln!("screen: no video on this computer, plain pictures instead: {why}");
+                                    self.no_video = Some(why);
+                                }
+                                v.codec = Codec::Jpeg;
+                                None
+                            }
+                        }
+                    };
+                    v.chain = Some(match video { Some(c) => c, None => Viewer::stills(&gpu, size)? });
                     let monitor = self.desk.state().monitors.iter().find(|m| Some(&m.name) == eyes.watching.as_ref()).cloned().unwrap_or_default();
                     (v.out)(Event::Screen { monitor: Monitor { size, ..monitor }, codec: v.codec });
                 }
@@ -329,19 +377,21 @@ impl Thread {
             })();
             match made {
                 Ok(_) => {
-                    (v.news, v.bad) = (false, 0);
+                    (v.news, v.bad, v.made) = (false, 0, t);
                     // look again right away: there may be more to make sharper
-                    wait = wait.min(v.chain.as_ref().and_then(|c| c.wants(now() as u32)).map_or(f64::INFINITY, |w| w as f64));
+                    wait = wait.min(v.wants());
                 }
                 Err(e) => {
                     eprintln!("screen: a picture failed: {e:#}");
                     (v.chain, v.news) = (None, true);
                     v.bad += 1;
-                    if gpu.lost() || v.bad > 5 {
+                    if gpu.lost() {
                         lost = true;
-                        if v.bad > 5 {
-                            return Err(e);
-                        }
+                    } else if v.bad > ENOUGH && v.codec != Codec::Jpeg {
+                        eprintln!("screen: plain pictures instead of a video from now on");
+                        (v.codec, v.bad) = (Codec::Jpeg, 0);
+                    } else if v.bad > ENOUGH {
+                        return Err(e);
                     }
                     wait = wait.min(now() + 30.0 * v.bad as f64);
                 }

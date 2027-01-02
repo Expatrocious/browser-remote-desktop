@@ -4,7 +4,9 @@
 use super::gpu::{Gpu, Scanner, Texture, TILE, WITNESSES};
 use super::motion::{self, Strip};
 use super::plan::{Area, Moment, Moved, Plan};
-use super::va::{Codec, Encoder, Va};
+use super::codec::Codec;
+use super::stills::Stills;
+use super::va::{Encoder, Va};
 use anyhow::Result;
 use std::rc::Rc;
 use std::time::Instant;
@@ -23,10 +25,20 @@ pub struct Picture {
     pub made: f32,
 }
 
+enum Maker {
+    Video(Encoder),
+    Stills(Stills),
+}
+
+/// So many times as many bytes as a video plain pictures need.
+const DEAR: f32 = 2.5;
+/// More places than this in one packet make more work than they save.
+const PLACES: usize = 64;
+
 pub struct Viewer {
     pub codec: Codec,
     pub size: (u32, u32),
-    enc: Encoder,
+    maker: Maker,
     luma: Texture,
     chroma: Texture,
     scan: Scanner,
@@ -35,12 +47,21 @@ pub struct Viewer {
 }
 
 impl Viewer {
-    pub fn new(gpu: &Rc<Gpu>, va: &Rc<Va>, codec: Codec, size: (u32, u32)) -> Result<Viewer> {
+    pub fn video(gpu: &Rc<Gpu>, va: &Rc<Va>, codec: Codec, size: (u32, u32)) -> Result<Viewer> {
         let enc = Encoder::new(va, codec, size)?;
         let (y, c) = enc.input()?;
         Ok(Viewer {
-            codec, size, luma: gpu.texture(&y)?, chroma: gpu.texture(&c)?, scan: Scanner::new(gpu, size)?,
-            plan: Plan::new(size.0, size.1, enc.regions(), codec.block()), enc, fresh: true,
+            codec, size, luma: gpu.texture(&y)?, chroma: gpu.texture(&c)?, scan: Scanner::new(gpu, size, false)?,
+            plan: Plan::new(size.0, size.1, enc.regions(), codec.block()), maker: Maker::Video(enc), fresh: true,
+        })
+    }
+
+    /// With plain pictures instead of a video.
+    pub fn stills(gpu: &Rc<Gpu>, size: (u32, u32)) -> Result<Viewer> {
+        let (stills, luma, chroma) = Stills::new(gpu, size)?;
+        Ok(Viewer {
+            codec: Codec::Jpeg, size, luma, chroma, scan: Scanner::new(gpu, size, true)?,
+            plan: Plan::new(size.0, size.1, PLACES, Codec::Jpeg.block()).apart(DEAR), maker: Maker::Stills(stills), fresh: true,
         })
     }
 
@@ -50,8 +71,8 @@ impl Viewer {
     }
 
     /// When there is something to do even if the desktop rests (things could be sharper, or come from out of sight).
-    pub fn wants(&self, now: u32) -> Option<u32> {
-        self.plan.wants(now)
+    pub fn wants(&self, now: u32, view: Option<Area>, saver: bool) -> Option<u32> {
+        self.plan.wants(now, view, saver)
     }
 
     pub fn sharp(&self) -> f32 {
@@ -76,22 +97,24 @@ impl Viewer {
             found.iter_mut().for_each(|f| *f = super::gpu::Found::new(true, f.detail()));
         }
         let price = self.plan.price_of(&found, &may);
-        let moved = if self.fresh || price < 25_000.0 { None } else { self.moved(&found, &may)? };
+        let reach = self.codec.reach();
+        let moved = if self.fresh || reach == 0 || price < 25_000.0 { None } else { self.moved(&found, &may)? };
         // leading a page to its place costs time for every step; worth it only while the line would need longer
         let most = ((price / rate / self.codec.pace()) as i32 + 1).clamp(2, 12);
-        let moved = moved.filter(|v| (v.by.abs() + self.codec.reach() - 1) / self.codec.reach() <= most);
+        let steps = |by: i32| (by.abs() + reach - 1) / reach;
+        let moved = moved.filter(|v| steps(v.by) <= most);
         let Some(order) = self.plan.order(&found, &may, moved.as_ref(), &m) else { return Ok(false) };
         let key = std::mem::take(&mut self.fresh);
         let q = order.fresh.unwrap_or(0);
 
-        if let Some(v) = &moved {
-            let steps = (v.by.abs() + self.codec.reach() - 1) / self.codec.reach();
+        if let (Some(v), Maker::Video(enc)) = (&moved, &mut self.maker) {
+            let steps = steps(v.by);
             for i in 1..steps {
                 let t = Instant::now();
                 self.scan.relay(screen, &self.luma, &self.chroma, v.area, v.by * i / steps & !1, v.by)?;
                 let looked = ms(t);
                 let t = Instant::now();
-                let coded = self.enc.encode(false, order.q, &[])?;
+                let coded = enc.encode(false, order.q, &[])?;
                 send(Picture { data: coded.data, key: coded.key, step: true, q, looked, made: ms(t) });
             }
             if steps > 1 {
@@ -100,11 +123,14 @@ impl Viewer {
         }
         let looked = ms(begin);
         let t = Instant::now();
-        let coded = self.enc.encode(key, order.q, &order.regions)?;
+        let (data, key) = match &mut self.maker {
+            Maker::Video(enc) => enc.encode(key, order.q, &order.regions).map(|c| (c.data, c.key))?,
+            Maker::Stills(s) => (s.make(&self.luma, &self.chroma, &order, self.size)?, key),
+        };
         if moved.is_none() {
-            self.plan.made(coded.data.len());
+            self.plan.made(data.len());
         }
-        send(Picture { data: coded.data, key: coded.key, step: false, q, looked, made: ms(t) });
+        send(Picture { data, key, step: false, q, looked, made: ms(t) });
         Ok(true)
     }
 

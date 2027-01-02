@@ -16,7 +16,7 @@ import { Files } from './files.js';
 import { Windows } from './windows.js';
 import { Menu } from './menu.js';
 
-const link = new Link(() => Film.kinds()), film = new Film(), screen = new Screen();
+const film = new Film(), link = new Link(() => film.kinds), screen = new Screen();
 const rd = Object.assign(new Bell(), { page: PAGE, settings, link, film, screen, send: new Sender(link), byMouse: !TOUCH, toast: toaster() });
 window.rd = rd;
 rd.pointer = new Pointer(rd);
@@ -48,10 +48,11 @@ link.on('picture', (p) => film.picture(p));
 film.on('frame', (f, p) => screen.show(f, p));
 film.on('trouble', (e, n) => {
   link.say({ do: 'note', say: `decoder: ${e.message}` });
-  if (n < 8) link.say({ do: 'again' });
-  else cover('There is no picture', `This browser can’t unpack the video: ${e.message}`, 'Try again', () => location.reload());
+  if (n < 12) link.say({ do: 'again' });
+  else cover('There is no picture', `This browser can’t unpack what comes: ${e.message}`, 'Try again', () => location.reload());
 });
-if (!self.VideoDecoder) cover('This browser is too old', 'It can’t show video that comes this way. Safari 16.4, Chrome 94 and Firefox 130 can, and everything newer.');
+film.on('kinds', (codecs) => link.say({ do: 'speaks', codecs }));
+settings.on('saver', (on) => link.say({ do: 'saver', on }));
 
 // ---- what stands in front of it ----
 function cover(title, words, label, f) {

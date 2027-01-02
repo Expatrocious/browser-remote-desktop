@@ -88,7 +88,7 @@ export class Screen extends Bell {
   }
 
   show(frame, about) {
-    this.frame?.close();
+    if (this.frame !== frame) this.frame?.close?.();
     this.frame = frame;
     this.newest = about;
     this.fresh = true;

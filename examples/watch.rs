@@ -1,5 +1,5 @@
 //! Joins the desktop like a browser on a pretended line: watch SECONDS MBIT TRIP
-use remote_desktop::screen::{desk::*, va::Codec};
+use remote_desktop::screen::{codec::Codec, desk::*};
 use remote_desktop::serve::line::*;
 use remote_desktop::session::now;
 use std::sync::{Arc, Mutex, mpsc};

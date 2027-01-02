@@ -18,6 +18,7 @@ pub fn carry_out(house: Arc<House>, talk: Arc<Talk>, v: Value) {
         "speaks" => return house.desk.ask(Ask::Speaks(talk.id, codec(&v["codecs"]))),
         "view" => return house.desk.ask(Ask::View(talk.id, area(&v))),
         "sleep" => return house.desk.ask(Ask::Sleep(talk.id, v["on"] == true)),
+        "saver" => return house.desk.ask(Ask::Saver(talk.id, v["on"] == true)),
         "note" => {
             let clean: String = v["say"].as_str().unwrap_or("").chars().filter(|c| c.is_ascii() && !c.is_control()).take(300).collect();
             return eprintln!("page {}: {clean}", talk.id);

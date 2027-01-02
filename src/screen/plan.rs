@@ -21,6 +21,10 @@ const REST: u32 = 38;
 const LONG_REST: u32 = 90;
 /// What a quick picture may look like: on a phone hardly to be told from a sharp one.
 const QUICK: u8 = 28;
+/// To save bytes: everything comes once, like this, and is made sharper only if it was much coarser. What moves all the
+/// time is coarser.
+const MODEST: u8 = 27;
+const MODEST_FILM: u8 = 32;
 
 #[derive(Clone, Copy)]
 struct Tile {
@@ -63,6 +67,8 @@ pub struct Moment {
     pub spare: usize,
     /// the part of the desktop that is on the other screen, if not all of it
     pub view: Option<Area>,
+    /// fewer bytes matter more than the last bit of sharpness
+    pub saver: bool,
 }
 
 /// A part of the page that only moved, and can be led to its new place.
@@ -101,6 +107,8 @@ pub struct Plan {
     regions: usize,
     /// and the side of the squares it thinks in
     unit: usize,
+    /// Only what lies in a region is sent at all, and takes the place of what was there: plain pictures, no video.
+    apart: bool,
 }
 
 const NEW: usize = 0;
@@ -123,7 +131,12 @@ impl Plan {
     pub fn new(width: u32, height: u32, regions: usize, unit: u32) -> Plan {
         let (across, down) = (width.div_ceil(TILE) as usize, height.div_ceil(TILE) as usize);
         let tile = Tile { q: NOTHING, run: 0, waits: false, detail: 0, changed: 0 };
-        Plan { across, down, tiles: vec![tile; across * down], learned: [1.0; 3], asked: [0.0; 3], regions, unit: unit.div_ceil(TILE) as usize }
+        Plan { across, down, tiles: vec![tile; across * down], learned: [1.0; 3], asked: [0.0; 3], regions, unit: unit.div_ceil(TILE) as usize, apart: false }
+    }
+
+    /// For plain pictures, which need so many times as many bytes as a video.
+    pub fn apart(self, dear: f32) -> Plan {
+        Plan { apart: true, learned: [dear; 3], ..self }
     }
 
     fn seen(&self, i: usize, view: Option<Area>) -> bool {
@@ -137,7 +150,7 @@ impl Plan {
     pub fn allow(&self, m: &Moment) -> Vec<bool> {
         let mut may: Vec<bool> = (0..self.tiles.len()).map(|i| self.seen(i, m.view)).collect();
         if m.view.is_some() {
-            let busy = self.tiles.iter().zip(&may).any(|(t, v)| *v && t.q > COARSE && t.waits);
+            let busy = m.saver || self.tiles.iter().zip(&may).any(|(t, v)| *v && t.q > COARSE && t.waits);
             let mut room = if busy { 0.0 } else { m.spare as f32 };
             for (t, v) in self.tiles.iter().zip(may.iter_mut()).filter(|(t, v)| !**v && t.waits) {
                 room -= t.detail as f32 * cost(30) * self.learned[NEW];
@@ -152,11 +165,14 @@ impl Plan {
 
     /// Something has changed out of sight, or a place could be sharper: there is work even if the desktop rests.
     /// The answer is when, in the clock of `now`.
-    pub fn wants(&self, now: u32) -> Option<u32> {
-        self.tiles.iter().filter_map(|t| {
-            if t.waits {
+    pub fn wants(&self, now: u32, view: Option<Area>, saver: bool) -> Option<u32> {
+        let limit = if saver { MODEST + 3 } else { SHARP };
+        self.tiles.iter().enumerate().filter_map(|(i, t)| {
+            if saver && !self.seen(i, view) {
+                None
+            } else if t.waits {
                 Some(now)
-            } else if t.q > SHARP && t.q != NOTHING {
+            } else if t.q > limit && t.q != NOTHING {
                 Some(t.rests().max(now))
             } else {
                 None
@@ -206,13 +222,14 @@ impl Plan {
         }
 
         // as sharp as the line can carry it in time
-        let price = |q: u8| detail[NEW] * cost(q) * self.learned[NEW] + detail[FILM] * cost(q.max(GOOD)) * self.learned[FILM];
-        let within = |room: usize| (SHARP..=COARSE).find(|q| price(*q) <= room as f32).unwrap_or(COARSE);
+        let (finest, calm) = if m.saver { (MODEST, MODEST_FILM) } else { (SHARP, GOOD) };
+        let price = |q: u8| detail[NEW] * cost(q) * self.learned[NEW] + detail[FILM] * cost(q.max(calm)) * self.learned[FILM];
+        let within = |room: usize| (finest..=COARSE).find(|q| price(*q) <= room as f32).unwrap_or(COARSE);
         let fresh = match within(m.quick) {
             q if q <= QUICK => q,
             _ => within(m.room).max(QUICK),
         };
-        let film = fresh.max(GOOD);
+        let film = fresh.max(calm);
         self.asked = [detail[NEW] * cost(fresh) * self.learned[NEW], detail[FILM] * cost(film) * self.learned[FILM], 0.0];
 
         // the rest of the room makes sharper what keeps still
@@ -221,7 +238,9 @@ impl Plan {
         let mut room = m.room as f32 - self.asked[NEW] - self.asked[FILM];
         room = room.min(m.spare as f32);
         if room > 0.0 {
-            'all: for (aim, limit, inside) in [(GOOD, GOOD + 3, true), (SHARP, SHARP, true), (GOOD, GOOD + 3, false), (SHARP, SHARP, false)] {
+            const ALL: [(u8, u8, bool); 4] = [(GOOD, GOOD + 3, true), (SHARP, SHARP, true), (GOOD, GOOD + 3, false), (SHARP, SHARP, false)];
+            let aims = if m.saver { &[(MODEST, MODEST + 3, true)] } else { &ALL[..] };
+            'all: for &(aim, limit, inside) in aims {
                 if better > 0 {
                     break;                                  // one aim at a time, so the regions stay few
                 }
@@ -263,7 +282,8 @@ impl Plan {
                 finest = finest.min(q);
             }
         }
-        let base = base.clamp(SHARP, 51);
+        // (on their own, all of them need a region)
+        let base = if self.apart { 51 } else { base.clamp(SHARP, 51) };
         let mut regions = Vec::new();
         if finest < base {
             // most important first, in case there are too many
@@ -272,12 +292,16 @@ impl Plan {
                 if q >= base {
                     continue;
                 }
-                let left = self.regions.saturating_sub(regions.len());
+                let left = if self.apart { self.regions } else { self.regions.saturating_sub(regions.len()) };
                 for (l, t, r, b) in cover(&kind, k, self.across, self.down, self.unit, left) {
                     for y in t..b {
                         for x in l..r {
                             let i = y * self.across + x;
-                            if kind[i] == 0 || kind[i] == 4 || kind[i] == k {
+                            if self.apart {
+                                if kind[i] == k || self.tiles[i].q != NOTHING {
+                                    self.tiles[i].q = q;
+                                }
+                            } else if kind[i] == 0 || kind[i] == 4 || kind[i] == k {
                                 let old = self.tiles[i].q;
                                 if kind[i] == k || old != NOTHING && old > q {
                                     self.tiles[i].q = q;
@@ -291,7 +315,9 @@ impl Plan {
             }
         }
         for (t, k) in self.tiles.iter_mut().zip(&kind) {
-            if (1..=3).contains(k) {
+            if self.apart {
+                // (each of them had one)
+            } else if (1..=3).contains(k) {
                 t.q = base;                                 // no region was left for it
             } else if *k == 4 {
                 t.q = t.q.max(base);                        // led there without a look at the details
@@ -310,7 +336,7 @@ impl Plan {
         for (learned, asked) in self.learned.iter_mut().zip(self.asked) {
             let share = asked / all;
             if share > 0.6 {
-                *learned = (*learned * ratio.powf(0.5 * share)).clamp(0.1, 3.0);
+                *learned = (*learned * ratio.powf(0.5 * share)).clamp(0.1, if self.apart { 12.0 } else { 3.0 });
             }
         }
     }
@@ -410,7 +436,7 @@ mod tests {
     }
 
     fn at(now: u32, room: usize) -> Moment {
-        Moment { now, quick: room, room, spare: room, view: None }
+        Moment { now, quick: room, room, spare: room, view: None, saver: false }
     }
 
     fn change(f: &mut [Found], across: usize, x: std::ops::Range<usize>, y: std::ops::Range<usize>) {
@@ -431,7 +457,7 @@ mod tests {
         change(&mut f, p.across, 10..12, 5..6);
         let o = p.order(&f, &may, None, &at(40, 100_000)).unwrap();
         assert_eq!((o.q, o.regions.len(), o.new, o.better), (SHARP, 0, 2, 0));
-        assert_eq!(p.wants(50), None);
+        assert_eq!(p.wants(50, None, false), None);
     }
 
     #[test]
@@ -443,7 +469,7 @@ mod tests {
         assert!(o.guess <= 251_000);
         f.fill(Found::new(false, 3700));
         assert_eq!(p.order(&f, &may, None, &at(20, 250_000)), None);      // too early
-        assert_eq!(p.wants(20), Some(REST));
+        assert_eq!(p.wants(20, None, false), Some(REST));
         // step by step, never more than there is room for, first good, then perfect
         let (mut now, mut steps, mut last) = (REST, 0, 0.0);
         while let Some(o) = p.order(&f, &may, None, &at(now, 250_000)) {
@@ -456,7 +482,7 @@ mod tests {
         }
         assert_eq!(p.sharp(), 1.0);
         assert!(steps >= 4, "{steps}");
-        assert_eq!(p.wants(now), None);
+        assert_eq!(p.wants(now, None, false), None);
     }
 
     #[test]
@@ -465,7 +491,7 @@ mod tests {
         f.fill(Found::new(true, 3700));
         p.order(&f, &may, None, &at(0, 250_000)).unwrap();
         p.order(&f, &may, None, &at(40, 250_000)).unwrap();
-        assert_eq!(p.wants(50), Some(40 + LONG_REST));
+        assert_eq!(p.wants(50, None, false), Some(40 + LONG_REST));
     }
 
     #[test]
@@ -485,7 +511,7 @@ mod tests {
     fn what_can_be_seen_comes_first() {
         let (mut p, mut f, _) = desk();
         let view = Area { l: 1000, t: 500, r: 2000, b: 1000 };
-        let m = |now| Moment { now, quick: 60_000, room: 60_000, spare: 60_000, view: Some(view) };
+        let m = |now| Moment { now, quick: 60_000, room: 60_000, spare: 60_000, view: Some(view), saver: false };
         f.fill(Found::new(true, 3700));
         let may = p.allow(&m(0));
         assert!(may[16 * 120 + 40] && !may[0]);
@@ -495,7 +521,7 @@ mod tests {
         for (f, m) in f.iter_mut().zip(&may) {
             *f = Found::new(!m, 3700);
         }
-        assert_eq!(p.wants(30), Some(30));
+        assert_eq!(p.wants(30, None, false), Some(30));
         let may = p.allow(&m(30));
         let n = may.iter().filter(|m| **m).count();
         assert!(n > 800 && n < 4000, "{n}");
@@ -513,6 +539,52 @@ mod tests {
             last = p.order(&f, &may, None, &at(i * 17, 1_000_000)).unwrap().q;
         }
         assert_eq!(last, GOOD);
+    }
+
+    #[test]
+    fn to_save_bytes_everything_comes_once() {
+        let (mut p, mut f, may) = desk();
+        let view = Area { l: 0, t: 0, r: W, b: 1000 };
+        let m = |now, room| Moment { now, quick: room, room, spare: room, view: Some(view), saver: true };
+        f.fill(Found::new(true, 3700));
+        // as good as it gets, though the line could take more, and nothing better later
+        let o = p.order(&f, &may, None, &m(0, 10_000_000)).unwrap();
+        assert_eq!((o.q, o.fresh), (MODEST, Some(MODEST)));
+        f.fill(Found::new(false, 3700));
+        assert_eq!(p.wants(1000, Some(view), true), None);
+        assert!(p.order(&f, &may, None, &m(1000, 10_000_000)).is_none());
+        // what was coarse gets better, where somebody looks
+        f.fill(Found::new(true, 3700));
+        p.order(&f, &may, None, &m(2000, 10_000)).unwrap();
+        assert!(p.wants(2001, Some(view), true).is_some());
+        f.fill(Found::new(false, 3700));
+        let o = p.order(&f, &may, None, &m(3000, 10_000_000)).unwrap();
+        assert_eq!((o.new, o.better), (0, p.across * 1000usize.div_ceil(TILE as usize)));
+        assert_eq!(p.wants(4000, Some(view), true), None);
+        // what changes elsewhere waits until somebody looks there
+        change(&mut f, p.across, 5..8, 60..62);
+        let may = p.allow(&m(5000, 1_000_000));
+        assert!(p.order(&f, &may, None, &m(5000, 1_000_000)).is_none());
+        assert_eq!((p.wants(5001, Some(view), true), p.wants(5001, None, true)), (None, Some(5001)));
+    }
+
+    #[test]
+    fn plain_pictures_leave_nothing_out() {
+        let n = Plan::new(W, H, 8, 32).apart(2.0);
+        let (mut p, mut f) = (n, vec![Found::new(true, 3700); (W.div_ceil(TILE) * H.div_ceil(TILE)) as usize]);
+        let may = vec![true; f.len()];
+        let all = |o: &Order| o.regions.iter().map(|r| r.w / TILE * (r.h / TILE)).sum::<u32>() as usize;
+        let o = p.order(&f, &may, None, &at(0, 1_000_000)).unwrap();
+        assert_eq!((o.q, all(&o)), (51, f.len()));
+        // more places than there may be regions: together they still cover each of them
+        f.fill(Found::new(false, 3700));
+        for i in 0..40 {
+            f[i * 97 + 5] = Found::new(true, 3700);
+        }
+        let o = p.order(&f, &may, None, &at(1000, 1_000_000)).unwrap();
+        let covered = |i: usize| { let (x, y) = ((i % p.across) as u32 * TILE, (i / p.across) as u32 * TILE); o.regions.iter().any(|r| (r.x..r.x + r.w).contains(&x) && (r.y..r.y + r.h).contains(&y)) };
+        assert!((0..40).all(|i| covered(i * 97 + 5)));
+        assert!(o.regions.iter().all(|r| (o.q as i8 + r.delta) as u8 <= COARSE));
     }
 
     #[test]
@@ -554,7 +626,7 @@ mod tests {
     fn a_slow_line_gets_more_time() {
         let (mut p, mut f, may) = desk();
         f.fill(Found::new(true, 3700));
-        let m = |quick, room| Moment { now: 0, quick, room, spare: room, view: None };
+        let m = |quick, room| Moment { now: 0, quick, room, spare: room, view: None, saver: false };
         assert!(p.order(&f, &may, None, &m(500_000, 900_000)).unwrap().q < QUICK);
         assert_eq!(p.order(&f, &may, None, &m(250_000, 900_000)).unwrap().q, QUICK);
         assert!((33..=35).contains(&p.order(&f, &may, None, &m(100_000, 240_000)).unwrap().q));

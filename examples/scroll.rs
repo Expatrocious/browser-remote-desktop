@@ -1,6 +1,6 @@
 //! What a page that is being scrolled costs, straight and led in small steps.
 //! scroll A.bgra B.bgra : two 3840 x 2160 pictures, laid one under the other as a long page.
-use remote_desktop::screen::{gpu::*, motion::*, va::*};
+use remote_desktop::screen::{codec::Codec, gpu::*, motion::*, va::*};
 use std::os::fd::{AsFd, AsRawFd};
 use std::time::Instant;
 
@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
             let mut enc = Encoder::new(&va, Codec::H264, size)?;
             let (y, c) = enc.input()?;
             let (y, c) = (gpu.texture(&y)?, gpu.texture(&c)?);
-            let scan = Scanner::new(&gpu, size)?;
+            let scan = Scanner::new(&gpu, size, false)?;
             let start = if step < 0 { 1000 } else { 0 };
             show(start);
             scan.scan(&tex, &y, &c)?;

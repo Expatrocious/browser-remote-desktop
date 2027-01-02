@@ -95,6 +95,8 @@ gl_functions! {
     fn glFenceSync(c_uint, c_uint) -> Ptr;
     fn glClientWaitSync(Ptr, c_uint, u64) -> c_uint;
     fn glDeleteSync(Ptr);
+    fn glPixelStorei(c_uint, c_int);
+    fn glGetTextureSubImage(c_uint, c_int, c_int, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, c_int, Ptr);
     fn glGetError() -> c_uint;
     fn glGetGraphicsResetStatus() -> c_uint;
     fn glEGLImageTargetTexStorageEXT(c_uint, Ptr, *const c_int);
@@ -400,6 +402,8 @@ pub struct Scanner {
     size: (u32, u32),
     pub across: u32,
     pub down: u32,
+    /// colours for plain pictures, not for a video
+    still: bool,
 }
 
 const R8: c_uint = 0x8229;
@@ -407,14 +411,14 @@ const RG8: c_uint = 0x822B;
 
 impl Scanner {
     /// `size`: of the screen; the picture of the encoder may be a little larger.
-    pub fn new(gpu: &Rc<Gpu>, size: (u32, u32)) -> Result<Scanner> {
+    pub fn new(gpu: &Rc<Gpu>, size: (u32, u32), still: bool) -> Result<Scanner> {
         let (across, down) = (size.0.div_ceil(TILE), size.1.div_ceil(TILE));
         let n = (across * down) as usize;
         let (w, h) = (across * TILE, down * TILE);
         let s = Scanner {
             gpu: gpu.clone(), allow: Shared::new(gpu, n.div_ceil(32), false)?, found: Shared::new(gpu, n, true)?,
             rows: Shared::new(gpu, WITNESSES * size.1 as usize * 2, true)?, misses: Shared::new(gpu, n * 4, true)?,
-            old: (gpu.scratch(w, h, R8)?, gpu.scratch(w / 2, h / 2, RG8)?), size, across, down,
+            old: (gpu.scratch(w, h, R8)?, gpu.scratch(w / 2, h / 2, RG8)?), size, across, down, still,
         };
         s.allow_all();
         Ok(s)
@@ -456,6 +460,7 @@ impl Scanner {
             }
             (gl.glUniform2i)(0, self.size.0 as c_int, self.size.1 as c_int);
             (gl.glUniform1i)(1, self.across as c_int);
+            (gl.glUniform1i)(20, self.still as c_int);
         }
     }
 
@@ -516,6 +521,58 @@ impl Scanner {
             (gl.glUniform1i)(4, whole);
         }
         self.run([&self.allow, &self.found, &self.rows], ((area.r - area.l).div_ceil(16), (area.b - area.t).div_ceil(16)))
+    }
+}
+
+/// The picture as plain pictures are made of it, in memory the processor reads quickly.
+pub struct Mirror {
+    gpu: Rc<Gpu>,
+    at: Shared,
+    w: usize,
+    h: usize,
+}
+
+impl Mirror {
+    /// With the two textures to look at the screen with.
+    pub fn new(gpu: &Rc<Gpu>, size: (u32, u32)) -> Result<(Mirror, Texture, Texture)> {
+        let (w, h) = (size.0.next_multiple_of(TILE), size.1.next_multiple_of(TILE));
+        let at = Shared::new(gpu, (w * h * 3 / 8) as usize, true)?;
+        Ok((Mirror { gpu: gpu.clone(), at, w: w as usize, h: h as usize }, gpu.scratch(w, h, R8)?, gpu.scratch(w / 2, h / 2, RG8)?))
+    }
+
+    /// Brings these places up to date.
+    pub fn fetch(&self, luma: &Texture, chroma: &Texture, areas: &[Area]) -> Result<()> {
+        let gl = &self.gpu.gl;
+        unsafe {
+            (gl.glMemoryBarrier)(0x100 | 0x80);
+            (gl.glBindBuffer)(0x88EB, self.at.id);
+            (gl.glPixelStorei)(0x0D05, 1);
+            // (the two parts of the colour stay side by side: read on their own, this driver gives the first one twice)
+            for (t, kind, half, from) in [(luma, 0x1903, 1, 0), (chroma, 0x8227, 2, self.w * self.h)] {
+                (gl.glPixelStorei)(0x0D02, (self.w / half) as c_int);
+                for a in areas {
+                    let [l, t_, r, b] = [a.l, a.t, a.r, a.b].map(|v| v as usize / half);
+                    let to = from + t_ * self.w + l * half;
+                    (gl.glGetTextureSubImage)(t.id, 0, l as c_int, t_ as c_int, 0, (r - l) as c_int, (b - t_) as c_int, 1, kind, 0x1401, (self.at.len * 4 - to) as c_int, to as Ptr);
+                }
+            }
+            (gl.glPixelStorei)(0x0D02, 0);
+            (gl.glBindBuffer)(0x88EB, 0);
+            (gl.glMemoryBarrier)(0x4000);
+            self.gpu.finish()?;
+            match (gl.glGetError)() {
+                0 => Ok(()),
+                e => bail!("the picture could not be read back (OpenGL {e:#x})"),
+            }
+        }
+    }
+
+    /// Where this place begins in both parts of the picture: brightness, one byte for each pixel, and colour, two bytes for
+    /// every square of four. How long a row is, is the same for both.
+    pub fn place(&self, x: u32, y: u32) -> (&[u8], &[u8], usize) {
+        let all = unsafe { std::slice::from_raw_parts(self.at.at.cast::<u8>(), self.at.len * 4) };
+        let (x, y, n) = (x as usize, y as usize, self.w * self.h);
+        (&all[y * self.w + x..n], &all[n + y / 2 * self.w + x..n * 3 / 2], self.w)
     }
 }
 

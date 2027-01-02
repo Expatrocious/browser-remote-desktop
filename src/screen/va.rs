@@ -2,6 +2,7 @@
 //! every picture goes out the moment it is done, and we decide picture by picture and place by place how sharp it is.
 
 use super::bits::Bits;
+use super::codec::Codec;
 use super::gpu::{Dmabuf, Plane, fourcc};
 use crate::library;
 use anyhow::{Result, anyhow, bail};
@@ -53,61 +54,11 @@ struct Attrib {
     value: u32,
 }
 
-/// One kind of video. Every browser plays H.264; HEVC needs an eighth less for the same picture, but not everybody has it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
-pub enum Codec {
-    H264,
-    Hevc,
-}
-
-impl Codec {
-    /// As browsers call it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Codec::H264 => "avc1.640034",
-            Codec::Hevc => "hvc1.1.6.L153.B0",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Codec> {
-        match name.split('.').next()? {
-            "avc1" | "h264" => Some(Codec::H264),
-            "hvc1" | "hev1" | "hevc" => Some(Codec::Hevc),
-            _ => None,
-        }
-    }
-
-    /// Can we make it?
-    pub fn works(self) -> bool {
-        self == Codec::H264
-    }
-
-    fn profiles(self) -> &'static [c_int] {
-        match self {
-            Codec::H264 => &[7, 6, 13],      // High, Main, Constrained Baseline
-            Codec::Hevc => &[17],
-        }
-    }
-
-    /// Side of the squares that can have a sharpness of their own.
-    pub fn block(self) -> u32 {
-        match self {
-            Codec::H264 => 16,
-            Codec::Hevc => 64,
-        }
-    }
-
-    /// How far up or down something may have moved and still be found, in pixels (measured).
-    pub fn reach(self) -> i32 {
-        match self {
-            Codec::H264 => 32,
-            Codec::Hevc => 52,
-        }
-    }
-
-    /// Milliseconds one more step takes, all in all.
-    pub fn pace(self) -> f32 {
-        6.0
+fn profiles(codec: Codec) -> &'static [c_int] {
+    match codec {
+        Codec::Jpeg => &[],
+        Codec::H264 => &[7, 6, 13],      // High, Main, Constrained Baseline
+        Codec::Hevc => &[17],
     }
 }
 
@@ -151,7 +102,7 @@ impl Va {
 
     /// The profile and way in for this kind of video, if the chip can make it.
     fn way(&self, codec: Codec) -> Option<(c_int, c_int)> {
-        for &p in codec.profiles() {
+        for &p in profiles(codec) {
             unsafe {
                 let mut list = vec![0; (self.lib.vaMaxNumEntrypoints)(self.display).max(1) as usize];
                 let mut n = 0;
@@ -611,6 +562,7 @@ impl Encoder {
             match self.codec {
                 Codec::H264 => self.h264(&mut list, key, count, next, qp)?,
                 Codec::Hevc => self.hevc(&mut list, key, count, next, qp)?,
+                Codec::Jpeg => bail!("that is no video"),
             }
             let rois: Vec<Roi> = regions.iter().take(self.regions)
                 .map(|r| Roi { x: r.x as i16, y: r.y as i16, w: r.w as u16, h: r.h as u16, value: r.delta }).collect();
