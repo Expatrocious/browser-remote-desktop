@@ -125,6 +125,7 @@ async fn answer(house: &Arc<House>, method: &str, p: &Value) -> Result<Value> {
         "state" => house.about(),
         "hands" => {
             let m = house.monitor().await.context("there is no desktop")?;
+            house.hands.aim(Some(m.clone()));
             for step in p["steps"].as_array().context("no steps")? {
                 do_step(&house.hands, &m, step).await?;
             }

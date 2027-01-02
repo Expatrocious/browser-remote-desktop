@@ -34,6 +34,27 @@ try {
   const pos = () => JSON.parse(lab('ctl', '-j', 'cursorpos'));
   tool('move', '500', '400');
   check('move', pos(), { x: 500, y: 400 });
+  // another monitor comes (so does the privacy screen), is looked at, and goes again
+  const shown = () => ctl('output-list').split('\n').find((l) => l.startsWith('*'))?.match(/^\* ([^:]+):/)[1];
+  const part = () => p.run(() => [Math.round(rd.send.at[0] * rd.screen.size.w - 0.5), Math.round(rd.send.at[1] * rd.screen.size.h - 0.5)]);
+  lab('ctl', 'output', 'create', 'headless', 'SECOND');
+  lab('ctl', 'eval', 'hl.monitor({ output = "SECOND", mode = "1920x1080@60", position = "20000x0", scale = 1 })');
+  ctl('output-set', 'SECOND');
+  await until('the other monitor', () => shown() === 'SECOND' && /1920x1080\+20000|"x":20000|"x": 20000/.test(lab('ctl', '-j', 'monitors')), 4000).catch(() => {});
+  await until('its picture', () => p.run(() => rd.screen.size.w === 1920), 4000).catch(() => {});
+  tool('move', '20700', '300');
+  check('the pointer on a monitor that is new', pos(), { x: 20700, y: 300 });
+  await until('the page', async () => (await part())[0] === 700, 1500).catch(() => {});
+  check('and the page knows', await part(), [700, 300]);
+  await p.run(() => rd.send.move(0.25, 0.5));
+  await sleep(150);
+  check('the page moves it there', pos(), { x: 20480, y: 540 });
+  lab('ctl', 'output', 'remove', 'SECOND');
+  await until('the first again', () => shown() === 'LAB', 3000).catch(() => {});
+  tool('move', '500', '400');
+  check('it goes, and all is as before', [shown(), pos()], ['LAB', { x: 500, y: 400 }]);
+  await until('its picture', () => p.run(() => rd.screen.size.w === 3840), 4000).catch(() => {});
+  check('and its picture', await p.run(() => rd.screen.size.w), 3840);
   rmSync(home + '/typed', { force: true });
   lab('bg', 'ghostty', '-e', 'bash', '-c', 'stty raw -echo; cat > ~/typed');
   await until('the terminal', () => /ghostty/.test(lab('ctl', 'clients')), 10000);

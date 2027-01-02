@@ -154,22 +154,32 @@ impl Body {
         Ok(())
     }
 
-    /// The pointer on the monitor that is looked at.
-    fn pointer(&mut self, aim: &Option<String>) -> ZwlrVirtualPointerV1 {
+    /// The pointer on the monitor that is looked at. None: that one is not there. (Without a monitor of its own the pointer
+    /// would go over all of them at once, and never be where it should.)
+    fn pointer(&mut self, aim: &Option<String>) -> Option<ZwlrVirtualPointerV1> {
         if self.pointer.as_ref().is_none_or(|p| p.0 != *aim) {
             if let Some((_, old)) = self.pointer.take() {
                 old.destroy();
             }
+            let bound = self.pointers.version() >= 2;
+            // (one that came a moment ago has not told its name yet)
+            for _ in 0..2 {
+                if !bound || self.outputs.named(aim).is_some() {
+                    break;
+                }
+                self.queue.roundtrip(&mut self.outputs).ok()?;
+            }
+            self.outputs.changed = false;
             let qh = self.queue.handle();
-            let output = self.outputs.all.iter().find(|o| Some(&o.2) == aim.as_ref()).map(|o| &o.1);
-            let p = if self.pointers.version() >= 2 {
-                self.pointers.create_virtual_pointer_with_output(Some(&self.seat), output, &qh, ())
+            let p = if bound {
+                let output = self.outputs.named(aim)?;
+                self.pointers.create_virtual_pointer_with_output(Some(&self.seat), Some(output), &qh, ())
             } else {
                 self.pointers.create_virtual_pointer(Some(&self.seat), &qh, ())
             };
             self.pointer = Some((aim.clone(), p));
         }
-        self.pointer.as_ref().expect("made above").1.clone()
+        self.pointer.as_ref().map(|p| p.1.clone())
     }
 
     fn tell(&mut self, mods: (u32, u32, u32, u32)) {
@@ -389,6 +399,10 @@ impl Inner {
         self.body.as_mut()
     }
 
+    fn pointer(&mut self) -> Option<ZwlrVirtualPointerV1> {
+        self.body.as_mut()?.pointer(&self.aim)
+    }
+
     fn run(&mut self, guest: u64, t: f64, todo: super::packet::Todo, back: bool) {
         if self.body().is_none() {
             return;
@@ -416,9 +430,8 @@ impl Inner {
 
     fn go(&mut self, t: f64, p: (u16, u16)) {
         self.finish();
+        let Some(pointer) = self.pointer() else { return };
         (self.place, self.moved) = (Some(p), now());
-        let Some(b) = &mut self.body else { return };
-        let pointer = b.pointer(&self.aim);
         pointer.motion_absolute(ms(t), p.0 as u32, p.1 as u32, WHOLE, WHOLE);
         pointer.frame();
     }
@@ -467,8 +480,7 @@ impl Inner {
     fn push(&mut self, t: f64, x: f64, y: f64) {
         let (x, y) = self.under.share(x, y);
         let source = if self.under.way().finger { AxisSource::Finger } else { AxisSource::Continuous };
-        let Some(b) = &mut self.body else { return };
-        let pointer = b.pointer(&self.aim);
+        let Some(pointer) = self.pointer() else { return };
         for (axis, v) in [(Axis::VerticalScroll, y), (Axis::HorizontalScroll, x)] {
             if v != 0.0 {
                 pointer.axis(ms(t), axis, v);
@@ -485,11 +497,10 @@ impl Inner {
         if g.kept != (0.0, 0.0) {
             self.push(now(), g.kept.0, g.kept.1);
         }
-        let Some(b) = &mut self.body else { return };
         if !self.under.way().finger {
             return;
         }
-        let pointer = b.pointer(&self.aim);
+        let Some(pointer) = self.pointer() else { return };
         for (axis, used) in [Axis::VerticalScroll, Axis::HorizontalScroll].into_iter().zip(g.axes) {
             if used {
                 pointer.axis_stop(ms(now()) + LEFT as u32, axis);
@@ -536,7 +547,7 @@ impl Inner {
             Act::Wheel(x, y) => {
                 self.roll = None;
                 self.finish();
-                let pointer = self.body.as_mut().expect("looked at before").pointer(&self.aim);
+                let Some(pointer) = self.pointer() else { return };
                 for (axis, n) in [(Axis::VerticalScroll, y), (Axis::HorizontalScroll, x)] {
                     if n != 0 {
                         pointer.axis_discrete(ms(t), axis, n as f64 * 15.0, n as i32);
@@ -556,8 +567,7 @@ impl Inner {
     }
 
     fn button(&mut self, t: f64, b: u8, down: bool) {
-        let Some(body) = &mut self.body else { return };
-        let pointer = body.pointer(&self.aim);
+        let Some(pointer) = self.pointer() else { return };
         let code = [0x110, 0x112, 0x111, 0x113, 0x114][b as usize];
         pointer.button(ms(t), code, if down { ButtonState::Pressed } else { ButtonState::Released });
         pointer.frame();
@@ -587,6 +597,10 @@ impl Outputs {
     fn add(&mut self, registry: &WlRegistry, global: u32, version: u32, qh: &QueueHandle<Outputs>) {
         self.all.push((global, registry.bind(global, version.min(4), qh, global), String::new()));
         self.changed = true;
+    }
+
+    fn named(&self, name: &Option<String>) -> Option<&WlOutput> {
+        self.all.iter().find(|o| Some(&o.2) == name.as_ref()).map(|o| &o.1)
     }
 }
 
