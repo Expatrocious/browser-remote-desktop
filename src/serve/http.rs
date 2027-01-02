@@ -9,6 +9,7 @@ use hyper::body::Incoming;
 use hyper::header::{self, HeaderMap, HeaderName, HeaderValue};
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use serde_json::json;
 use std::convert::Infallible;
 use std::sync::Arc;
 
@@ -115,6 +116,13 @@ async fn route(house: &Arc<House>, req: Request<Incoming>) -> Answer {
         "/manifest.webmanifest" | "/apple-touch-icon.png" | "/icon-192.png" | "/icon-512.png" | "/sw.js" if get => {
             return house.page.part(&path[1..], "", req.headers());
         }
+        // (a device that recognizes its owner: see passkey.rs)
+        "/key/ask" | "/key/enter" if post => {
+            if head(req.headers(), "x-rd-request") != "1" || !own_page(req.headers()) {
+                return text(StatusCode::FORBIDDEN, "bad request origin");
+            }
+            return if path == "/key/ask" { json(StatusCode::OK, &json!({ "question": house.door.question(session) })) } else { enter_by_key(house, req).await };
+        }
         "/session" if get => return text(if session.is_some() { StatusCode::NO_CONTENT } else { StatusCode::UNAUTHORIZED }, ""),
         _ => {}
     }
@@ -160,6 +168,21 @@ async fn route(house: &Arc<House>, req: Request<Incoming>) -> Answer {
             a
         }
         "/ticket" => json(StatusCode::OK, &house.second_way(&session)),
+        "/key/list" => json(StatusCode::OK, &house.door.keys().into_iter().map(|(id, k)| json!({ "id": id, "name": k.name, "since": k.since })).collect()),
+        "/key/add" | "/key/drop" => {
+            let origin = head(req.headers(), "origin").to_owned();
+            let Some(v) = small(req).await else { return text(StatusCode::BAD_REQUEST, "that can't be read") };
+            if path == "/key/drop" {
+                for s in house.door.drop_key(&session, v["id"].as_str().unwrap_or(""), v["own"] == true) {
+                    house.hub.end(&s);
+                }
+                return text(StatusCode::NO_CONTENT, "");
+            }
+            match house.door.add_key(&session, &v, &origin) {
+                Ok(()) => text(StatusCode::NO_CONTENT, ""),
+                Err(e) => text(StatusCode::BAD_REQUEST, &format!("{e:#}")),
+            }
+        }
         "/clip" => {
             let Some(c) = &house.clip else { return text(StatusCode::NOT_FOUND, "the clipboard is out of reach") };
             let kind = head(req.headers(), "content-type").split(';').next().unwrap_or("").to_owned();
@@ -183,7 +206,7 @@ async fn route(house: &Arc<House>, req: Request<Incoming>) -> Answer {
 }
 
 fn login_page(house: &House, message: &str, status: StatusCode) -> Answer {
-    let mut a = answer(status, "text/html; charset=utf-8", house.page.login(message));
+    let mut a = answer(status, "text/html; charset=utf-8", house.page.login(message, !house.door.keys().is_empty()));
     set(&mut a, header::CONTENT_SECURITY_POLICY, page::RULES);
     a
 }
@@ -198,14 +221,31 @@ async fn enter(house: &Arc<House>, req: Request<Incoming>) -> Answer {
     let form = String::from_utf8_lossy(&body.to_bytes()).into_owned();
     let password: String = field(&form, "password").unwrap_or_default().chars().take(256).collect();
     match house.door.enter(password, field(&form, "remember").is_some()).await {
-        Ok((token, each)) => {
-            let mut a = go_to("/");
-            let secure = if https { "; Secure" } else { "" };
-            set(&mut a, header::SET_COOKIE, &format!("{}={token}; Path=/; Max-Age={each}; HttpOnly; SameSite=Strict{secure}", login::COOKIE));
-            a
-        }
+        Ok(k) => keep_this(go_to("/"), k, https),
         Err(No::Wrong) => login_page(house, "Wrong password.", StatusCode::UNAUTHORIZED),
         Err(No::Locked(m)) => login_page(house, &format!("Too many wrong passwords. Try again in {m} min."), StatusCode::TOO_MANY_REQUESTS),
+    }
+}
+
+/// The browser holds on to its session with this.
+fn keep_this(mut a: Answer, (token, each): (String, u64), https: bool) -> Answer {
+    let secure = if https { "; Secure" } else { "" };
+    set(&mut a, header::SET_COOKIE, &format!("{}={token}; Path=/; Max-Age={each}; HttpOnly; SameSite=Strict{secure}", login::COOKIE));
+    a
+}
+
+/// What a page says in a few words.
+async fn small(req: Request<Incoming>) -> Option<serde_json::Value> {
+    serde_json::from_slice(&Limited::new(req.into_body(), 16 << 10).collect().await.ok()?.to_bytes()).ok()
+}
+
+async fn enter_by_key(house: &Arc<House>, req: Request<Incoming>) -> Answer {
+    let (origin, https) = (head(req.headers(), "origin").to_owned(), is_https(req.headers()));
+    let Some(v) = small(req).await else { return text(StatusCode::BAD_REQUEST, "that can't be read") };
+    match house.door.enter_by_key(&v, &origin) {
+        Ok(Some(k)) => keep_this(text(StatusCode::NO_CONTENT, ""), k, https),
+        Ok(None) => text(StatusCode::NOT_FOUND, "This device is not known here any more. Use the password once."),
+        Err(e) => text(StatusCode::UNAUTHORIZED, &format!("That did not work: {e:#}.")),
     }
 }
 

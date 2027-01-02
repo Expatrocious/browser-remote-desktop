@@ -37,6 +37,11 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
+/// The same in letters that may stand in an address, as browsers write the names of keys.
+pub fn base64_url(data: &[u8]) -> String {
+    base64(data).replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned()
+}
+
 /// Reads both alphabets, with or without the signs that fill up the end.
 pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let (mut out, mut n, mut bits) = (Vec::with_capacity(text.len() * 3 / 4), 0u32, 0);
@@ -60,7 +65,7 @@ pub fn from_base64(text: &str) -> Option<Vec<u8>> {
 pub fn secret() -> String {
     let mut raw = [0u8; 32];
     SystemRandom::new().fill(&mut raw).expect("the system has random numbers");
-    base64(&raw).replace('+', "-").replace('/', "_").trim_end_matches('=').to_owned()
+    base64_url(&raw)
 }
 
 pub fn sha256(data: &[u8]) -> Vec<u8> {

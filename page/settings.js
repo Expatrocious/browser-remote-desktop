@@ -11,7 +11,7 @@ const USUAL = {
   minimap: true, lastZoom: 2, smooth: true,
   sound: false, volume: 1,
   direct: true, saver: false, rate: 0, bgPauseMs: 60000,
-  seenIntro: false, seen: 0,
+  seenIntro: false, seen: 0, faceOffered: false,
 };
 
 export const settings = new (class extends Bell {

@@ -21,6 +21,11 @@ input[type=password]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px 
 label { display: flex; align-items: center; gap: 9px; font-size: 14px; color: rgb(var(--text-rgb) / .8); }
 label input { accent-color: var(--accent); width: 18px; height: 18px; margin: 0; }
 button { font: inherit; font-weight: 650; min-height: 47px; border: 0; border-radius: 13px; background: var(--accent); color: var(--ink); cursor: pointer; box-shadow: inset 0 1px 0 rgb(255 255 255 / .22); transition: transform .12s, filter .15s; }
+button.quiet { background: rgb(var(--text-rgb) / .09); color: var(--text); }
+button.face { display: flex; align-items: center; justify-content: center; gap: 9px; margin-top: 2px; }
+button[hidden], .or[hidden] { display: none; }
+.or { display: flex; align-items: center; gap: 12px; color: rgb(var(--text-rgb) / .5); font-size: 13px; margin: -2px 0; }
+.or::before, .or::after { content: ""; flex: 1; height: 1px; background: rgb(var(--text-rgb) / .14); }
 button:active { transform: scale(.97); filter: brightness(.92); }
 button:disabled { opacity: .75; transform: none; }
 button.busy::before { content: ""; display: inline-block; width: 14px; height: 14px; margin: 0 8px -2px 0; border-radius: 50%; border: 2px solid rgb(0 0 0 / .25); border-top-color: var(--ink); animation: spin .8s linear infinite; }
@@ -34,19 +39,61 @@ button.busy::before { content: ""; display: inline-block; width: 14px; height: 1
 </style>
 </head>
 <body>
-<form method="post" action="/login">
+<form method="post" action="/login" data-keys="<!--keys-->">
 <div class="badge" aria-hidden="true"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2.500" y="4" width="19" height="13" rx="2.500"/><path d="M8.500 21h7M12 17v4"/><path d="M10.200 7.600l4.600 2.900-2 .5 1.100 2-1 .5-1.100-2-1.500 1.300z" fill="currentColor" stroke-width="1"/></svg></div>
 <h1>Remote desktop</h1>
 <p>Enter your password to see your desktop</p>
+<button type="button" class="face" hidden><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 012-2h2M16 4h2a2 2 0 012 2v2M20 16v2a2 2 0 01-2 2h-2M8 20H6a2 2 0 01-2-2v-2M9 9v1.200M15 9v1.200M12.200 9v3.300h-1M9.200 15c.8.8 1.800 1.100 2.800 1.100s2-.3 2.800-1.100"/></svg><span></span></button>
+<div class="or" hidden>or</div>
 <input type="password" name="password" placeholder="Password" aria-label="Password" autofocus required autocomplete="current-password">
 <div class="no" role="alert"><!--message--></div>
 <label><input type="checkbox" name="remember" value="1" checked> Stay signed in for 30 days</label>
-<button>Connect</button>
+<button class="go">Connect</button>
 </form>
 <script>
-const form = document.querySelector('form'), button = form.querySelector('button');
+const form = document.querySelector('form'), button = form.querySelector('.go');
 form.addEventListener('submit', () => { button.disabled = true; button.classList.add('busy'); button.textContent = 'Connecting…'; });
 addEventListener('pageshow', () => { button.disabled = false; button.classList.remove('busy'); button.textContent = 'Connect'; });
+
+// A face or a finger instead (see page/face.js). Safari only looks for one right at the tap, so the question for the
+// device is here before it. Who was let in that way before is asked at once.
+const face = form.querySelector('.face'), no = form.querySelector('.no'), ua = navigator.userAgent, phone = /iPhone/.test(ua);
+const get = (where, name) => { try { return where.getItem(name); } catch { return null; } };
+const letters = (b) => btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+const numbers = (t) => Uint8Array.from(atob(t.replaceAll('-', '+').replaceAll('_', '/')), (c) => c.charCodeAt(0));
+const post = (what, body = {}) => fetch('/key/' + what, { method: 'POST', headers: { 'x-rd-request': '1', 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const mine = get(localStorage, 'rd.key'), out = get(sessionStorage, 'rd.out');
+let question = null, busy = false;
+const ask = async () => { question = null; question = numbers((await (await post('ask')).json()).question); };
+async function look(tapped) {
+  if (busy) return;
+  busy = true;
+  no.textContent = '';
+  try {
+    if (!question) await ask();
+    const c = await navigator.credentials.get({ publicKey: { challenge: question, userVerification: 'required', timeout: 120000 } }), a = c.response;
+    face.classList.add('busy');
+    const r = await post('enter', { id: c.id, client: letters(a.clientDataJSON), data: letters(a.authenticatorData), signature: letters(a.signature), remember: form.remember.checked });
+    if (r.ok) { try { localStorage.setItem('rd.key', c.id); sessionStorage.removeItem('rd.out'); } catch { /* it asks again next time */ } location.replace('/'); return; }
+    if (r.status === 404) try { localStorage.removeItem('rd.key'); } catch { /* nothing was kept */ }
+    no.textContent = await r.text();
+  } catch (e) {
+    if (tapped) no.textContent = e.name === 'NotAllowedError' ? 'Not recognized. Try again, or use the password.' : 'That did not work. Use the password.';
+  }
+  face.classList.remove('busy');
+  busy = false;
+  ask().catch(() => {});
+}
+if (form.dataset.keys && self.PublicKeyCredential && isSecureContext && !/^[\d.]+$|:/.test(location.hostname)) {
+  face.hidden = form.querySelector('.or').hidden = false;
+  face.lastChild.textContent = 'Sign in with ' + (!mine ? 'a passkey' : phone ? (Math.max(screen.width, screen.height) > 740 ? 'Face ID' : 'Touch ID') : /Macintosh/.test(ua) && !navigator.maxTouchPoints ? 'Touch ID' : 'your face or finger');
+  button.classList.add('quiet');
+  form.querySelector('p').textContent = 'Sign in to see your desktop';
+  face.addEventListener('click', () => look(true));
+  const first = ask().catch(() => {});
+  setInterval(() => { if (!busy && !document.hidden) ask().catch(() => {}); }, 400000);
+  if (mine && !out && !no.textContent) { document.activeElement?.blur?.(); first.then(() => look(false)); }
+}
 </script>
 </body>
 </html>

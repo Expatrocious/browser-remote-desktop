@@ -24,6 +24,7 @@ The usual tools don't cover a modern Linux desktop:
 - **The real pointer:** resize arrows at window edges, the text bar, the hand over links. It is drawn in your browser, so it moves without waiting for the line.
 - **Files:** look through your home folder, send files there, and fetch them.
 - **All windows at once**, like Mission Control on a Mac. Tap one and the phone zooms to it.
+- **Face ID instead of the password**, or Touch ID, a fingerprint, Windows Hello: one tap after the first time. Each device gets a key of its own (a passkey).
 - **Several monitors**, and zoom with a small map of the whole desktop.
 - **It comes back by itself** after a dead spot, another network, a pause in your pocket, or a restart of the desktop.
 - **Your desktop's colours** on Omarchy, on every screen of it.
@@ -95,7 +96,7 @@ phone browser ──HTTPS, WebSocket──> tailscale serve ──> remote-deskt
 - **The screen** (`src/screen`): the window manager copies what changed into the chip's memory. A small program on the chip compares it, tile by tile, with what each browser has, and looks whether something only moved. Then a plan decides how fine every part may be so that the picture is there in time: new things first, coarser if they have to be, sharpened as soon as the line is free. The encoder is fed with that plan region by region, directly through VA-API.
 - **The line** (`src/serve/line.rs`, `talk.rs`): the program knows how much the line to each browser carries and never has more on its way than that, so nothing queues up. The page starts over the ordinary way through `tailscale serve` and changes over, in the middle of the conversation, to a direct one (WebTransport) when there is one: a lost packet holds up nothing else there, and it doesn't start slowly after every pause. It needs HTTPS certificates switched on in Tailscale, and `sudo tailscale set --operator=$USER` once.
 - **The hands** (`src/input`): pointer and keys go in through the same doors as a real mouse and keyboard. Momentum runs on the computer, so it is even on any line. Keys are let go when a phone goes silent, and pressed again when it speaks.
-- **The page** (`page`): plain JavaScript without any library, 150 KB, built into the program and sent as one answer. A browser can only be spoken to in its own language; everything else is Rust.
+- **The page** (`page`): plain JavaScript without any library, 156 KB, built into the program and sent as one answer. A browser can only be spoken to in its own language; everything else is Rust.
 - It starts with your login, before the desktop does, waits for it, and finds the next one by itself. If a vital part ever breaks, the whole program ends and is back within a second, and the pages connect again.
 
 **Your own helpers**, if your desktop has them:
@@ -110,7 +111,8 @@ Another port: `systemctl --user edit remote-desktop` and add `Environment=RD_POR
 - It listens on 127.0.0.1 only. Nothing is reachable from the network until you publish it.
 - The direct line is open on your Tailscale addresses only (UDP 6081), with Tailscale's certificate, and lets in nobody but a page that is signed in already: each gets a ticket that works once.
 - With `publish private`, only devices on your tailnet can open the page. With `public`, anyone can reach the password page: use a strong password, or stay private.
-- The password is kept as a scrypt hash. After five wrong tries nobody can try again for 15 minutes. Sessions last 12 hours, or 30 days if you choose to stay signed in, and end when the password changes.
+- The password is kept as a scrypt hash. After five wrong tries nobody can try another one for 15 minutes. Sessions last 12 hours, or 30 days if you choose to stay signed in, and end when the password changes.
+- For Face ID and the like the computer keeps nothing but the public half of a key: what lies on its disk opens nothing. The key works for your address only, after the device has recognized you, and every answer counts once. Remove a lost device in the menu (`Sign in with …`): that signs it out at once, and every browser that came in with the password alone, as that could be the same device. A new password throws everybody out.
 - Whoever signs in controls your desktop and can read and write the files in your home folder. Treat the password like your computer's password.
 
 ## Tests

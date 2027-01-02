@@ -1,9 +1,11 @@
-//! Who may come in: the password, the sessions of those who gave it, and tickets that carry a session over to the
-//! second connection of a page.
+//! Who may come in: the password, devices that recognize their owner (passkey.rs), the sessions of those who are in, and
+//! tickets that carry a session over to the second connection of a page.
 
-use crate::util::{self, base64, clock, from_base64, hex, lock, secret, sha256};
+use super::passkey::{self, Key};
+use crate::util::{self, base64, base64_url, clock, from_base64, hex, lock, secret, sha256};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::collections::HashMap;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
@@ -17,6 +19,11 @@ const LONG: u64 = 30 * 24 * 3600;
 const TRIES: u32 = 5;
 const LOCKED: u64 = 15 * 60;
 const TICKET: Duration = Duration::from_secs(60);
+/// So long a device may take to answer a question, and so many of them are open at once (anybody may ask for one).
+const ANSWER: Duration = Duration::from_secs(600);
+const QUESTIONS: usize = 200;
+/// So many devices at most.
+const KEYS: usize = 40;
 
 /// The password as it lies on the disk: never itself, only what scrypt makes of it.
 #[derive(Serialize, Deserialize)]
@@ -72,10 +79,13 @@ pub fn set_password(file: &Path, password: &str) -> Result<()> {
 
 /// What is kept of a session: until when it lives, and for how long each use prolongs it. Its name is the hash of what
 /// the browser holds, so the file is of no use to anybody who reads it.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct Session {
     until: u64,
     each: u64,
+    /// the device it is open on, if that is known
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -83,6 +93,9 @@ struct Kept {
     /// of the password file these sessions were made with
     password: String,
     sessions: HashMap<String, Session>,
+    /// devices that recognize their owner, by what each calls its key
+    #[serde(default)]
+    keys: HashMap<String, Key>,
 }
 
 #[derive(Default)]
@@ -91,6 +104,8 @@ struct Inner {
     fails: u32,
     locked_until: u64,
     tickets: HashMap<String, (Instant, String)>,
+    /// for devices to sign, each once: when it was asked, and by whom if they are in already
+    questions: HashMap<String, (Instant, Option<String>)>,
     checked: Option<Instant>,
 }
 
@@ -120,7 +135,7 @@ impl Door {
         self.password.exists()
     }
 
-    /// A new password signs everybody out. Looked after at most once a second.
+    /// A new password signs everybody out, and every device has to be added again. Looked after at most once a second.
     fn same_password(&self, i: &mut Inner) {
         if i.checked.is_some_and(|t| t.elapsed() < Duration::from_secs(1)) {
             return;
@@ -128,7 +143,7 @@ impl Door {
         i.checked = Some(Instant::now());
         let now = std::fs::read(&self.password).map(|f| hex(&sha256(&f))).unwrap_or_default();
         if i.kept.password != now {
-            i.kept = Kept { password: now, sessions: HashMap::new() };
+            i.kept = Kept { password: now, ..Kept::default() };
             i.tickets.clear();
             self.keep(i);
         }
@@ -175,14 +190,98 @@ impl Door {
             }
             return Err(No::Wrong);
         }
-        let token = secret();
-        let each = if remember { LONG } else { SHORT };
         let mut i = lock(&self.inner);
         self.same_password(&mut i);
         i.fails = 0;
-        i.kept.sessions.insert(hex(&sha256(token.as_bytes())), Session { until: clock() + each, each });
+        Ok(self.let_in(&mut i, remember, None))
+    }
+
+    fn let_in(&self, i: &mut Inner, remember: bool, key: Option<String>) -> (String, u64) {
+        let (token, each) = (secret(), if remember { LONG } else { SHORT });
+        i.kept.sessions.insert(hex(&sha256(token.as_bytes())), Session { until: clock() + each, each, key });
+        self.keep(i);
+        (token, each)
+    }
+
+    /// Something for a device to sign. `session`: of somebody who is in already, and may add a device with it.
+    pub fn question(&self, session: Option<String>) -> String {
+        let (q, mut i) = (secret(), lock(&self.inner));
+        i.questions.retain(|_, q| q.0.elapsed() < ANSWER);
+        if i.questions.len() >= QUESTIONS && let Some(oldest) = i.questions.iter().min_by_key(|q| q.1.0).map(|q| q.0.clone()) {
+            i.questions.remove(&oldest);
+        }
+        i.questions.insert(q.clone(), (Instant::now(), session));
+        q
+    }
+
+    /// Was this asked here, a moment ago, by the same one? Nothing is asked twice.
+    fn asked(i: &mut Inner, question: &str, session: Option<&str>) -> Result<()> {
+        let fine = i.questions.remove(question).is_some_and(|(at, by)| at.elapsed() < ANSWER && by.as_deref() == session);
+        if fine { Ok(()) } else { bail!("that took too long") }
+    }
+
+    /// From now on this device lets its owner in. (What it says comes from our own page, and from somebody who is in.) `instead`:
+    /// the key it had before, which counts no more.
+    pub fn add_key(&self, session: &str, v: &Value, origin: &str) -> Result<()> {
+        let (id, client, data, public) = (part(v, "id")?, part(v, "client")?, part(v, "data")?, part(v, "public")?);
+        let question = passkey::question(&client, "webauthn.create", origin)?;
+        let name = v["name"].as_str().unwrap_or("").chars().filter(|c| !c.is_control()).take(40).collect();
+        let key = Key::new(&id, &data, &public, origin, name, clock())?;
+        let mut i = lock(&self.inner);
+        self.same_password(&mut i);
+        Self::asked(&mut i, &question, Some(session))?;
+        if i.kept.keys.len() >= KEYS {
+            bail!("there are too many devices already");
+        }
+        let (id, old) = (base64_url(&id), v["instead"].as_str().unwrap_or("").to_owned());
+        i.kept.keys.remove(&old);
+        i.kept.keys.insert(id.clone(), key);
+        for (name, s) in &mut i.kept.sessions {
+            if name == session || s.key.as_ref() == Some(&old) {
+                s.key = Some(id.clone());
+            }
+        }
         self.keep(&mut i);
-        Ok((token, each))
+        Ok(())
+    }
+
+    /// Lets somebody in whom their device recognized. None: that device is not known here (any more).
+    pub fn enter_by_key(&self, v: &Value, origin: &str) -> Result<Option<(String, u64)>> {
+        let (id, client, data, signature) = (part(v, "id")?, part(v, "client")?, part(v, "data")?, part(v, "signature")?);
+        let question = passkey::question(&client, "webauthn.get", origin)?;
+        let mut i = lock(&self.inner);
+        self.same_password(&mut i);
+        Self::asked(&mut i, &question, None)?;
+        let id = base64_url(&id);
+        let Some(key) = i.kept.keys.get_mut(&id) else { return Ok(None) };
+        key.signed(&client, &data, &signature, origin)?;
+        Ok(Some(self.let_in(&mut i, v["remember"] == true, Some(id))))
+    }
+
+    /// The devices that let their owner in, the newest first.
+    pub fn keys(&self) -> Vec<(String, Key)> {
+        let mut i = lock(&self.inner);
+        self.same_password(&mut i);
+        let mut all: Vec<_> = i.kept.keys.iter().map(|(id, k)| (id.clone(), k.clone())).collect();
+        all.sort_by_key(|k| std::cmp::Reverse(k.1.since));
+        all
+    }
+
+    /// This device lets nobody in any more. `own`: that is the very one that asks, which only wants to go on with the password.
+    /// Any other may be lost: so whoever is in with it is out, and whoever is in with the password alone (that may be the
+    /// same device). Gives the sessions that ended.
+    pub fn drop_key(&self, session: &str, id: &str, own: bool) -> Vec<String> {
+        let mut i = lock(&self.inner);
+        let kept = &mut i.kept;
+        if kept.keys.remove(id).is_none() {
+            return Vec::new();
+        }
+        let known = |s: &Session| s.key.as_ref().is_some_and(|k| kept.keys.contains_key(k));
+        let out: Vec<String> = kept.sessions.iter().filter(|(name, s)| !own && *name != session && !known(s)).map(|s| s.0.clone()).collect();
+        kept.sessions.retain(|name, _| !out.contains(name));
+        i.tickets.retain(|_, t| !out.contains(&t.1));
+        self.keep(&mut i);
+        out
     }
 
     /// The session behind what a browser sent, if it is a good one. Being used keeps it alive.
@@ -228,6 +327,10 @@ impl Door {
     }
 }
 
+fn part(v: &Value, name: &str) -> Result<Vec<u8>> {
+    v[name].as_str().and_then(from_base64).with_context(|| format!("{name} is missing"))
+}
+
 /// `remote-desktop password`
 pub fn ask_for_password(file: &Path, generate: bool) -> Result<()> {
     let first = file.with_file_name("initial-password.txt");
@@ -247,7 +350,7 @@ pub fn ask_for_password(file: &Path, generate: bool) -> Result<()> {
     }
     set_password(file, &word)?;
     let _ = std::fs::remove_file(first);
-    println!("The password is changed. Every browser has to sign in again.");
+    println!("The password is changed. Every browser has to sign in again, and Face ID has to be turned on again.");
     Ok(())
 }
 
@@ -274,9 +377,9 @@ fn quietly(question: &str) -> Result<String> {
     Ok(line.trim_end_matches(['\n', '\r']).to_owned())
 }
 
-/// The page that asks for the password.
-pub fn page(template: &str, head: &str, message: &str) -> String {
-    template.replace("<!--head-->", head).replace("<!--message-->", &util::for_html(message))
+/// The page that asks for the password, or for a face if there is a device that knows one.
+pub fn page(template: &str, head: &str, message: &str, keys: bool) -> String {
+    template.replace("<!--head-->", head).replace("<!--message-->", &util::for_html(message)).replace("<!--keys-->", if keys { "1" } else { "" })
 }
 
 #[cfg(test)]
@@ -341,6 +444,134 @@ mod tests {
         assert_eq!(b.session(&cookie), None);
         assert_eq!(door().session(&cookie), None);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_face_opens_the_door() {
+        use crate::serve::passkey::tests::{PAGE, Phone};
+        let d = place("face");
+        let (file, store) = (d.join("password"), d.join("sessions.json"));
+        set_password(&file, "a long enough word").unwrap();
+        let door = Door::new(file.clone(), Some(store.clone()));
+        let (token, _) = door.enter("a long enough word".into(), false).await.ok().unwrap();
+        let s = door.session(&format!("rd_session={token}")).unwrap();
+        let mut p = Phone::new();
+        assert!(door.enter_by_key(&p.enters(&door.question(None)), PAGE).unwrap().is_none(), "nobody knows it yet");
+        // only who is in can add a device, and only with a question of their own
+        assert!(door.add_key(&s, &p.joins(&door.question(None)), PAGE).is_err());
+        assert!(door.add_key(&s, &p.joins(&door.question(Some("another".into()))), PAGE).is_err());
+        assert!(door.add_key(&s, &p.joins("made up"), PAGE).is_err());
+        assert!(door.add_key(&s, &p.joins(&door.question(Some(s.clone()))), "https://evil.example").is_err());
+        assert!(door.keys().is_empty());
+        door.add_key(&s, &p.joins(&door.question(Some(s.clone()))), PAGE).unwrap();
+        assert_eq!(door.keys()[0].1.name, "iPhone");
+        // it lets in, for as long as was asked, and each answer once
+        let q = door.question(None);
+        let answer = p.enters(&q);
+        let (token, each) = door.enter_by_key(&answer, PAGE).unwrap().unwrap();
+        assert_eq!(each, SHORT);
+        assert!(door.session(&format!("rd_session={token}")).is_some());
+        assert!(door.enter_by_key(&answer, PAGE).is_err(), "said twice");
+        let mut stay = p.enters(&door.question(None));
+        stay["remember"] = true.into();
+        assert_eq!(door.enter_by_key(&stay, PAGE).unwrap().unwrap().1, LONG);
+        // somebody else's device, another page, another address, nobody recognized, a changed answer
+        let other = Phone::new();
+        assert!(door.enter_by_key(&other.enters(&door.question(None)), PAGE).is_err(), "the same name and another key");
+        let refused = |p: &Phone| door.enter_by_key(&p.enters(&door.question(None)), PAGE).is_err();
+        p.origin = "https://evil.example".into();
+        assert!(refused(&p));
+        (p.origin, p.place) = (PAGE.into(), "evil.example".into());
+        assert!(refused(&p));
+        (p.place, p.flags) = ("pc.example.ts.net".into(), 1);
+        assert!(refused(&p), "touched by somebody, recognized nobody");
+        p.flags = 1 | 4;
+        // the same name, but another page there; and somebody without a browser says that this is the right one
+        p.origin = format!("{PAGE}:8443");
+        assert!(door.enter_by_key(&p.enters(&door.question(None)), &p.origin).is_err());
+        p.origin = PAGE.into();
+        let mut wrong = p.enters(&door.question(None));
+        wrong["data"] = p.enters("x")["data"].clone();
+        wrong["client"] = p.enters(&door.question(None))["client"].clone();
+        assert!(door.enter_by_key(&wrong, PAGE).is_err(), "a signature for something else");
+        assert!(door.enter_by_key(&p.enters(&door.question(Some(s.clone()))), PAGE).is_err(), "a question that was for adding");
+        // a device that counts does not go back
+        p.count = 5;
+        assert!(!refused(&p));
+        assert!(refused(&p));
+        p.count = 6;
+        assert!(!refused(&p));
+        // wrong passwords of others don't keep it out; the program starting anew neither
+        lock(&door.inner).locked_until = clock() + 900;
+        let door = Door::new(file.clone(), Some(store.clone()));
+        p.count = 7;
+        assert!(door.enter_by_key(&p.enters(&door.question(None)), PAGE).unwrap().is_some());
+        // never more than so many open questions
+        let first = door.question(None);
+        (0..QUESTIONS).for_each(|_| drop(door.question(None)));
+        assert_eq!(lock(&door.inner).questions.len(), QUESTIONS);
+        p.count = 8;
+        assert!(door.enter_by_key(&p.enters(&first), PAGE).is_err());
+        // away with it; and another password throws every device out
+        assert!(door.drop_key("", &base64_url(&p.id), true).is_empty());
+        assert!(door.enter_by_key(&p.enters(&door.question(None)), PAGE).unwrap().is_none());
+        let (token, _) = door.enter("a long enough word".into(), false).await.ok().unwrap();
+        let s = door.session(&format!("rd_session={token}")).unwrap();
+        door.add_key(&s, &p.joins(&door.question(Some(s.clone()))), PAGE).unwrap();
+        assert_eq!(door.keys().len(), 1);
+        set_password(&file, "another long word").unwrap();
+        lock(&door.inner).checked = None;
+        assert!(door.keys().is_empty());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lost_device_is_out() {
+        use crate::serve::passkey::tests::{PAGE, Phone};
+        let dir = place("lost");
+        set_password(&dir.join("password"), "a long enough word").unwrap();
+        let door = Door::new(dir.join("password"), None);
+        // (each browser by what it holds)
+        let session = |token: &str| door.session(&format!("rd_session={token}"));
+        let by_password = async || door.enter("a long enough word".into(), true).await.ok().unwrap().0;
+        let by_face = |p: &Phone| door.enter_by_key(&p.enters(&door.question(None)), PAGE).unwrap().unwrap().0;
+        let add = |token: &str, p: &Phone, instead: &str| {
+            let s = session(token).unwrap();
+            let mut v = p.joins(&door.question(Some(s.clone())));
+            v["instead"] = instead.into();
+            door.add_key(&s, &v, PAGE).unwrap();
+        };
+        let device = |n: u8| { let mut p = Phone::new(); p.id = vec![n; 20]; p };
+        let name = |p: &Phone| base64_url(&p.id);
+        // a phone and a laptop, each where the password was used and once more with its key, and a browser without a key
+        let (phone, laptop) = (device(1), device(2));
+        let (phone1, laptop1, third) = (by_password().await, by_password().await, by_password().await);
+        add(&phone1, &phone, "");
+        add(&laptop1, &laptop, "");
+        let (phone2, laptop2) = (by_face(&phone), by_face(&laptop));
+        let ticket = door.ticket(&session(&phone1).unwrap());
+        // the phone is lost, and the laptop takes it off the list
+        assert_eq!(door.drop_key(&session(&laptop2).unwrap(), &name(&phone), false).len(), 3);
+        assert!([&phone1, &phone2, &third].iter().all(|t| session(t).is_none()) && door.redeem(&ticket).is_none());
+        assert!([&laptop1, &laptop2].iter().all(|t| session(t).is_some()));
+        // another key in the place of the one before: nobody has to go, and it is still the same device
+        let third = by_password().await;
+        let new = device(3);
+        add(&laptop1, &new, &name(&laptop));
+        assert_eq!(door.keys().iter().map(|k| k.0.clone()).collect::<Vec<_>>(), [name(&new)]);
+        // turned off where it belongs: everybody stays
+        assert!(door.drop_key(&session(&laptop2).unwrap(), &name(&new), true).is_empty());
+        assert!(door.keys().is_empty() && [&laptop1, &laptop2, &third].iter().all(|t| session(t).is_some()));
+        // what is not on the list throws nobody out
+        assert!(door.drop_key(&session(&laptop1).unwrap(), "nobody", false).is_empty());
+        assert!(session(&third).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn what_was_kept_before_there_were_devices_still_counts() {
+        let k: Kept = serde_json::from_str(r#"{"password":"x","sessions":{"a":{"until":9,"each":5}}}"#).unwrap();
+        assert!(k.keys.is_empty() && k.sessions.len() == 1);
     }
 
     #[tokio::test]

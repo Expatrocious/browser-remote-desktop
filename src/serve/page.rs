@@ -17,17 +17,17 @@ macro_rules! files {
 const FILES: &[(&str, &[u8])] = files![
     "index.html", "login.html", "style.css", "sw.js", "worklet.js",
     "util.js", "settings.js", "icons.js", "link.js", "decode.js", "screen.js", "send.js", "pointer.js", "keys.js", "touch.js", "mouse.js",
-    "bars.js", "sound.js", "clip.js", "files.js", "windows.js", "menu.js", "main.js",
+    "bars.js", "sound.js", "clip.js", "files.js", "face.js", "windows.js", "menu.js", "main.js",
     "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png",
 ];
 /// The scripts of the page, each after those it needs. They become one.
-const SCRIPTS: [&str; 18] = [
+const SCRIPTS: [&str; 19] = [
     "util.js", "settings.js", "icons.js", "link.js", "decode.js", "screen.js", "send.js", "pointer.js", "keys.js", "touch.js", "mouse.js",
-    "bars.js", "sound.js", "clip.js", "files.js", "windows.js", "menu.js", "main.js",
+    "bars.js", "sound.js", "clip.js", "files.js", "face.js", "windows.js", "menu.js", "main.js",
 ];
 
 /// For the page that asks for the password.
-pub const RULES: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; \
+pub const RULES: &str = "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; \
     worker-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 const HEAD: &str = "<link rel=\"manifest\" href=\"/manifest.webmanifest\"><link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\">\
@@ -133,10 +133,10 @@ impl Page {
         a
     }
 
-    pub fn login(&self, message: &str) -> String {
+    pub fn login(&self, message: &str, keys: bool) -> String {
         let t = Theme::now();
         let head = format!("{HEAD}<meta name=\"theme-color\" content=\"{}\"><style>{}</style>", t.panel, t.css());
-        login::page(&self.words("login.html"), &head, message)
+        login::page(&self.words("login.html"), &head, message, keys)
     }
 
     /// Everything else that belongs to it.
@@ -184,6 +184,6 @@ mod tests {
             assert!(!html.contains(hole), "{hole}");
         }
         assert!(!html.contains("\nimport ") && !html.contains("\nexport "));
-        assert!(!p.login("a <b>").contains("a <b>"));
+        assert!(!p.login("a <b>", false).contains("a <b>"));
     }
 }

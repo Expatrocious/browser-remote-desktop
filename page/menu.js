@@ -1,6 +1,7 @@
 import { $, APP, CALM, IOS, MAC, NAME, TOUCH, make, now, onTap } from './util.js';
 import { icon } from './icons.js';
 import { KEY, MEANS } from './keys.js';
+import { FACE } from './face.js';
 import { size } from './files.js';
 
 // The menu: a sheet from the right. What is needed often is a large tile on top; everything else lies one step deeper.
@@ -41,11 +42,11 @@ export class Menu {
 
   // What can change while it is open.
   news() {
-    const { link, sound, windows, clip, settings, keys, screen } = this.rd, again = () => this.refresh?.();
+    const { link, sound, windows, clip, face, settings, keys, screen } = this.rd, again = () => this.refresh?.();
     link.on('privacy', (m) => { this.private = m; again(); });
     link.on('monitors', (m) => { this.monitors = m; again(); });
     link.on('state', again);
-    for (const b of [sound, windows, clip]) b.on('change', again);
+    for (const b of [sound, windows, clip, face]) b.on('change', again);
     for (const s of ['sound', 'keysbar', 'arrows', 'minimap', 'mode']) settings.on(s, again);
     keys.on('open', again);
     screen.on('view', () => { if (this.shown && !this.soon) this.soon = setTimeout(() => { this.soon = 0; again(); }, 60); });
@@ -166,7 +167,8 @@ export class Menu {
     const line = (name, label, page) => { const s = make('small'), b = make('button.line', { type: 'button', onclick: () => this.go(page) }, make('span.sign', {}, icon(name, 19)), make('span', {}, label), s, icon('right', 15, 2.2)); b.says = (w) => { s.textContent = w; }; return b; };
     const l = {
       keys: line('bolt', 'Keys & shortcuts', this.shortcuts), clip: line('clipboard', 'Clipboard', this.clipboard), files: line('files', 'Files', this.files), monitors: line('monitor', 'Displays', this.displays),
-      private: line('shield', 'Privacy screen', this.privacy), hand: line('hand', TOUCH ? 'Touch & pointer' : 'Mouse & view', this.pointing), picture: line('sliders', 'Sound & connection', this.connection), help: line('help', 'Help', this.help),
+      private: line('shield', 'Privacy screen', this.privacy), hand: line('hand', TOUCH ? 'Touch & pointer' : 'Mouse & view', this.pointing), picture: line('sliders', 'Sound & connection', this.connection),
+      face: line('face', `Sign in with ${FACE}`, this.signing), help: line('help', 'Help', this.help),
     };
     e.append(make('div.body', {}, tiles, make('nav.lines', {}, ...Object.values(l))), make('footer', {},
       this.button('Disconnect', () => { this.close(); rd.leave(); }),
@@ -190,6 +192,8 @@ export class Menu {
       l.monitors.hidden = !m || m.all.length < 2;
       l.monitors.says(m?.all.find((o) => o.name === m.now)?.label || '');
       l.private.says(p.on ? 'On' : '');
+      l.face.hidden = !rd.face.there;
+      l.face.says(rd.face.mine ? 'On' : 'Off');
     };
   }
 
@@ -383,6 +387,23 @@ export class Menu {
         ['Sound', sound.plays ? `${sound.plain ? 'plain' : 'Opus'}, ${sound.about.store} ms in store, ${sound.about.missed} holes` : 'off'], ['Page', PAGE],
       ];
       list.replaceChildren(...rows.flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]));
+    };
+  }
+
+  // ---- a face instead of the password ----
+  signing(e) {
+    const { face, toast } = this.rd, turn = make('input', { type: 'checkbox', role: 'switch' }), others = make('div.list');
+    const went = (f) => { this.working = true; this.refresh?.(); f.then(() => {}, (x) => toast(x.name === 'NotAllowedError' ? 'Not recognized, so nothing was changed' : x.name === 'InvalidStateError' ? 'This device has a key for this computer already' : `That did not work: ${x.message}`, 4500)).finally(() => { this.working = false; this.refresh?.(); }); };
+    turn.addEventListener('change', () => went(turn.checked ? face.learn() : face.forget()));
+    const title = this.title('Devices that can sign in');
+    this.body(e, 'Signing in', make('label.row', {}, make('div.what', {}, make('span', {}, `Sign in with ${FACE}`), make('small', {}, 'On this device. The password goes on working')), turn), title, others,
+      this.hint('This computer never learns what you look like. The device recognizes you and then opens with a key that works here only. If you lose a device, remove it here: that signs it out at once, and every browser that used the password.'));
+    face.ready().catch(() => {});
+    return () => {
+      turn.checked = !!face.mine;
+      turn.disabled = !!this.working;
+      title.hidden = others.hidden = !face.all.length;
+      others.replaceChildren(...face.all.map((k) => this.row(k.name || 'A device', this.button('Remove', () => went(face.forget(k.id))), `${k.id === face.mine ? 'this one, ' : ''}since ${new Date(k.since * 1000).toLocaleDateString()}`)));
     };
   }
 

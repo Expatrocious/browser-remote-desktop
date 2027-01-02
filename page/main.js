@@ -13,6 +13,7 @@ import { Arrows, KeysBar, Tabs, Zoom, toaster } from './bars.js';
 import { Sound } from './sound.js';
 import { Clip } from './clip.js';
 import { Files } from './files.js';
+import { FACE, Face } from './face.js';
 import { Windows } from './windows.js';
 import { Menu } from './menu.js';
 
@@ -25,6 +26,7 @@ rd.touch = new Touch(rd);
 rd.mouse = new Mouse(rd);
 rd.clip = new Clip(rd);
 rd.files = new Files(rd);
+rd.face = new Face();
 rd.sound = new Sound(rd);
 rd.windows = new Windows(rd);
 rd.bars = [new KeysBar(rd), new Arrows(rd)];
@@ -90,6 +92,8 @@ rd.leave = () => {
   cover('Disconnected', 'Your desktop goes on running.', 'Connect', () => { left = false; uncover(); link.start(); });
 };
 rd.signOut = async () => {
+  // (whoever signs out doesn't want to be asked for their face the next moment)
+  try { sessionStorage.setItem('rd.out', '1'); } catch { /* then they are */ }
   await forgetPage();
   const f = make('form', { method: 'post', action: '/logout' });
   document.body.append(f);
@@ -183,7 +187,18 @@ const first = screen.on('shown', () => {
   first();
   rd.tabs.shine(rd.tabs.menu, 3000);
   if (TOUCH && !rd.byMouse && settings.get('seen') < 1) guide();
+  setTimeout(offer, 4000);
 });
+
+// ---- once: the face instead of the password ----
+async function offer() {
+  const { face } = rd;
+  if (!face.there || face.mine || settings.get('faceOffered')) return;
+  if (document.hidden || rd.menu.shown || $('#sheet') || !link.up) { setTimeout(offer, 4000); return; }
+  try { await face.ready(); } catch { return; }
+  settings.set('faceOffered', true);
+  rd.toast(`Next time with ${FACE} instead of the password?`, 15000, { label: 'Turn on', run: () => face.learn().then(() => rd.toast(`From now on ${FACE} lets you in`), (e) => rd.toast(e.name === 'NotAllowedError' ? 'Not now. It is in the menu whenever you like' : `That did not work: ${e.message}`, 4500)) });
+}
 
 // ---- how it runs, for the computer's log: one line, once ----
 const sum = { n: 0, unpack: 0, wait: 0 };

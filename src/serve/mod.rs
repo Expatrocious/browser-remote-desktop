@@ -7,6 +7,7 @@ pub mod http;
 pub mod line;
 pub mod login;
 pub mod page;
+pub mod passkey;
 pub mod quic;
 pub mod talk;
 pub mod theme;
