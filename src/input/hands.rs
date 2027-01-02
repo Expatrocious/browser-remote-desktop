@@ -17,7 +17,8 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy as _, QueueHandle, 
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1};
 use wayland_protocols_wlr::virtual_pointer::v1::client::{zwlr_virtual_pointer_manager_v1::ZwlrVirtualPointerManagerV1, zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1};
 
-const WHOLE: u32 = 65535;
+/// Places come in so many parts of the monitor, rounded up: then a whole unit of the desktop stays that one.
+const WHOLE: u32 = 65536;
 /// Modifiers as the keymap counts them.
 const SHORTCUT: u32 = 4 | 8 | 64;
 /// So long a page may say nothing while a key is down. Then the key is let go, or programs would repeat it on and on.
@@ -215,6 +216,28 @@ impl Hands {
         if now() - i.moved > 150.0 && !at.is_some_and(|at| i.place.is_some_and(|p| near(p, at))) {
             i.place = None;
         }
+    }
+
+    /// For programs on this computer: does this right away.
+    pub fn now(&self, to: Option<(u16, u16)>, act: Option<Act>) -> Result<()> {
+        let mut i = lock(&self.inner);
+        let t = now();
+        i.body().context("the desktop is out of reach")?;
+        // (the pages are counted from 1)
+        i.guests.entry(0).or_default().heard = t;
+        if let Some(p) = to {
+            i.go(t, p);
+        }
+        if let Some(a) = act {
+            i.act(0, t, a);
+        }
+        i.body.as_ref().context("the desktop is out of reach")?.conn.flush()?;
+        Ok(())
+    }
+
+    /// Where we put the pointer last.
+    pub fn place(&self) -> (u16, u16) {
+        lock(&self.inner).place.unwrap_or((32768, 32768))
     }
 
     /// Presses these keys one after the other, and lets them go: a shortcut.

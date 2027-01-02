@@ -326,6 +326,58 @@ impl State {
     }
 }
 
+/// The keys of a shortcut by their names: "ctrl+shift+t", "Return", "super+space".
+pub fn keys(names: &str) -> Option<Vec<u16>> {
+    // (a plus sign itself can be a key)
+    let parts: Vec<&str> = if names == "+" { vec!["+"] } else { names.split('+').collect() };
+    let mut out = Vec::new();
+    for n in parts {
+        let code = match &*n.to_lowercase() {
+            "ctrl" | "control" => 29,
+            "shift" => 42,
+            "alt" | "option" => 56,
+            "super" | "cmd" | "meta" => 125,
+            "altgr" => 100,
+            "return" | "enter" => 28,
+            "escape" | "esc" => 1,
+            "tab" => 15,
+            "backspace" => 14,
+            "delete" | "del" => 111,
+            "insert" => 110,
+            "up" => 103,
+            "down" => 108,
+            "left" => 105,
+            "right" => 106,
+            "home" => 102,
+            "end" => 107,
+            "page_up" | "pageup" => 104,
+            "page_down" | "pagedown" => 109,
+            "space" => 57,
+            "print" => 99,
+            "menu" => 127,
+            f if f.len() > 1 && f.starts_with('f') => match f[1..].parse::<u16>().ok()? {
+                n @ 1..=10 => 58 + n,
+                n @ 11..=12 => 76 + n,
+                _ => return None,
+            },
+            c if c.chars().count() == 1 => {
+                const ROWS: [(u16, &str, &str); 4] = [(2, "1234567890-=", "!@#$%^&*()_+"), (16, "qwertyuiop[]", "QWERTYUIOP{}"), (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"), (43, "\\zxcvbnm,./", "|ZXCVBNM<>?")];
+                let c = n.chars().next()?;
+                let (code, shift) = ROWS.iter().find_map(|(from, plain, shifted)| {
+                    plain.chars().position(|p| p == c).map(|i| (from + i as u16, false)).or(shifted.chars().position(|p| p == c).map(|i| (from + i as u16, !c.is_ascii_uppercase())))
+                })?;
+                if shift && !out.contains(&42) {
+                    out.push(42);
+                }
+                code
+            }
+            _ => return None,
+        };
+        out.push(code);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,5 +414,16 @@ mod tests {
         s.key(58, true);
         s.key(58, false);
         assert_eq!(s.mods(), (0, 0, 2, 0));
+    }
+
+    #[test]
+    fn names_of_keys() {
+        assert_eq!(keys("ctrl+shift+t"), Some(vec![29, 42, 20]));
+        assert_eq!(keys("Return"), Some(vec![28]));
+        assert_eq!(keys("super+space"), Some(vec![125, 57]));
+        assert_eq!(keys("ctrl+?"), Some(vec![29, 42, 53]));
+        assert_eq!(keys("+"), Some(vec![42, 13]));
+        assert_eq!((keys("F5"), keys("f12"), keys("\\"), keys("/")), (Some(vec![63]), Some(vec![88]), Some(vec![43]), Some(vec![53])));
+        assert_eq!((keys("nonsense"), keys("")), (None, None));
     }
 }

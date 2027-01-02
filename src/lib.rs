@@ -6,4 +6,5 @@ pub mod screen;
 pub mod serve;
 pub mod session;
 pub mod sound;
+pub mod tool;
 pub mod util;

@@ -1,11 +1,18 @@
 use anyhow::{Result, bail};
 use remote_desktop::serve::{self, Places, login};
+use remote_desktop::tool;
 
 const HELP: &str = "remote-desktop: your desktop in any browser
 
   remote-desktop serve                 show this desktop (the service does that)
   remote-desktop password              choose the password
-  remote-desktop password --generate   let one be made up";
+  remote-desktop password --generate   let one be made up
+  remote-desktop status                who is connected
+  remote-desktop publish WHO           who can reach it: private, public, off or status
+
+For programs on this computer (places in units of the desktop, as the window manager tells them):
+  remote-desktop click X Y | rclick X Y | dclick X Y | move X Y | scroll X Y NOTCHES | drag X1 Y1 X2 Y2
+  remote-desktop key ctrl+l Return ... | type TEXT";
 
 fn main() {
     if let Err(e) = run() {
@@ -26,6 +33,12 @@ fn run() -> Result<()> {
         }
         ["password"] => login::ask_for_password(&Places::usual().password, false),
         ["password", "--generate"] => login::ask_for_password(&Places::usual().password, true),
+        ["status"] => tool::status(),
+        ["publish"] => tool::publish("status"),
+        ["publish", who] => tool::publish(who),
+        ["key", ref names @ ..] if !names.is_empty() => tool::keys(names),
+        ["type", words] => tool::text(words),
+        [what @ ("click" | "rclick" | "dclick" | "move" | "scroll" | "drag"), ref rest @ ..] => tool::pointer(what, rest),
         ["--version"] => {
             println!("remote-desktop {}", env!("CARGO_PKG_VERSION"));
             Ok(())

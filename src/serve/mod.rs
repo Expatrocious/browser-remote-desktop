@@ -1,5 +1,6 @@
 //! The server: one house with a door, and a conversation with every page that came through it.
 
+pub mod control;
 pub mod desktop;
 pub mod files;
 pub mod http;
@@ -235,6 +236,12 @@ impl House {
     pub fn state(&self) -> State {
         self.desk.state()
     }
+
+    /// Everything about this program at the moment, for whoever looks after it.
+    pub fn about(&self) -> Value {
+        let pages: Vec<Value> = self.hub.all().iter().filter(|t| t.sees()).map(|t| t.about()).collect();
+        json!({ "version": env!("CARGO_PKG_VERSION"), "watching": self.state().watching, "pages": pages })
+    }
 }
 
 /// How a page is told what was copied. What is long it fetches itself when somebody wants it (`/clip`).
@@ -251,6 +258,7 @@ pub async fn run(places: Places) -> Result<()> {
     }
     // Only this computer can knock here. Others come through Tailscale's own door, which knows who they are.
     let door = tokio::net::TcpListener::bind(("127.0.0.1", places.port)).await.with_context(|| format!("port {}", places.port))?;
+    tokio::spawn(control::listen(house.clone()));
     eprintln!("remote desktop on http://127.0.0.1:{}", places.port);
     loop {
         match door.accept().await {

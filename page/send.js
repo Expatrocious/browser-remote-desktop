@@ -5,6 +5,8 @@ import { Ink, clamp, now } from './util.js';
 
 export const ACT = { down: 1, up: 2, text: 3, press: 4, release: 5, wheel: 6, fling: 7, stop: 8, allUp: 9 };
 const clock = () => Math.round(now());
+// A place as the other side wants it: in 65536 parts, rounded up, so that a whole unit of the desktop stays that one.
+const part = (v) => Math.min(65535, Math.max(0, Math.ceil(v * 65536 - 1e-6)));
 
 export class Sender {
   constructor(link) {
@@ -26,7 +28,7 @@ export class Sender {
     if (!this.link.up) return;
     const w = this.link.way, loose = w.loose;
     const i = new Ink(64).u8(1).u32(++this.n).u32(clock()).u8((this.moved ? 1 : 0) | 2);
-    if (this.moved) i.u16(this.at[0] * 65535).u16(this.at[1] * 65535);
+    if (this.moved) i.u16(part(this.at[0])).u16(part(this.at[1]));
     i.i32(this.scrolled[0] * 16).i32(this.scrolled[1] * 16);
     for (const e of this.open) { i.u32(e.id).u32(e.at).u8(e.kind); e.write?.(i); }
     (loose || w.send)(i.done());
@@ -54,7 +56,7 @@ export class Sender {
     this.at = [clamp(x, 0, 1), clamp(y, 0, 1)];
     this.moved = true;
     const [px, py] = this.at;
-    this.event(down ? ACT.press : ACT.release, (i) => i.u8(b).u16(px * 65535).u16(py * 65535));
+    this.event(down ? ACT.press : ACT.release, (i) => i.u8(b).u16(part(px)).u16(part(py)));
     this.go();
   }
 

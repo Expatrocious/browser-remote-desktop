@@ -106,6 +106,7 @@ pub struct Talk {
     /// 0: wants no sound, 1: as Opus, 2: as plain numbers
     pub hears: AtomicU8,
     before: Mutex<Vec<u8>>,
+    codec: Mutex<&'static str>,
     pub over: Notify,
     began: f64,
     last_picture: AtomicU32,
@@ -119,7 +120,7 @@ impl Talk {
     pub fn new(id: u64, session: String) -> Talk {
         Talk {
             id, session, line: Arc::new(Mutex::new(Line::new(None))), queue: Mutex::default(), way: Mutex::default(), heard: AtomicU64::new(now() as u64),
-            mark: Arc::default(), joined: AtomicBool::new(false), hears: AtomicU8::new(0), before: Mutex::default(), over: Notify::new(), began: now(),
+            mark: Arc::default(), joined: AtomicBool::new(false), hears: AtomicU8::new(0), before: Mutex::default(), codec: Mutex::new(""), over: Notify::new(), began: now(),
             last_picture: AtomicU32::new(0), last_input: AtomicU32::new(0), shapes: Mutex::default(),
             place: Mutex::new(Place { real: None, believed: None, moved: f64::NEG_INFINITY }),
         }
@@ -156,6 +157,17 @@ impl Talk {
 
     pub fn words(&self, v: &Value) {
         self.small([&[to_page::WORDS][..], v.to_string().as_bytes()].concat(), false);
+    }
+
+    /// It shows the desktop, or is about to.
+    pub fn sees(&self) -> bool {
+        self.joined.load(Relaxed)
+    }
+
+    pub fn about(&self) -> Value {
+        let l = lock(&self.line);
+        json!({ "id": self.id, "way": if lock(&self.way).loose { "direct" } else { "through the web server" }, "codec": *lock(&self.codec), "trip": l.trip(), "rate": l.rate() * 8.0 / 1000.0,
+            "sound": self.hears.load(Relaxed) > 0, "minutes": ((now() - self.began) / 60_000.0) as u32 })
     }
 
     pub fn sound(&self, n: u32, p: &sound::Packet) {
@@ -356,10 +368,13 @@ impl Talk {
         let talk = self.clone();
         let out = Box::new(move |e: Event| match e {
             Event::Picture(p, mark) => talk.picture(p, mark),
-            Event::Screen { monitor, codec } => talk.film(json!({
-                "k": "film", "codec": codec.name(), "w": monitor.size.0, "h": monitor.size.1, "monitor": monitor.name,
-                "scale": monitor.size.0 as f64 / (monitor.logical.0 as f64).max(1.0),
-            })),
+            Event::Screen { monitor, codec } => {
+                *lock(&talk.codec) = codec.name();
+                talk.film(json!({
+                    "k": "film", "codec": codec.name(), "w": monitor.size.0, "h": monitor.size.1, "monitor": monitor.name,
+                    "scale": monitor.size.0 as f64 / (monitor.logical.0 as f64).max(1.0),
+                }))
+            }
             Event::Trouble(why) => talk.words(&json!({ "k": "trouble", "why": why })),
         });
         house.desk.ask(Ask::Join { id: self.id, codec, line: self.line.clone(), mark: self.mark.clone(), out });
