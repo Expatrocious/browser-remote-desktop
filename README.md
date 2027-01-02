@@ -4,7 +4,7 @@ More self-hosted builds that replace paid subscriptions, plus my exact stack: [e
 
 Control your real Linux desktop from any browser, including Safari on an iPhone, with no app to install and no account to sign up for. It runs on your own computer and stays private on your own network.
 
-It was built for [Omarchy](https://omarchy.org) (Hyprland) and works on other wlroots-based Wayland compositors such as Sway.
+One small program written in Rust: 9 MB, nothing beside it. It was made for [Omarchy](https://omarchy.org) (Hyprland).
 
 ## Why it exists
 
@@ -13,35 +13,44 @@ The usual tools don't cover a modern Linux desktop:
 - **Chrome Remote Desktop** on Linux supports X11 only, so it can't show an existing Wayland session like Hyprland. It also needs a Google account.
 - **Parsec** can't host on Linux at all ([Parsec's own help page](https://support.parsec.app/hc/en-us/articles/32381494397332-Parsec-App-for-Linux)).
 
-This project puts a small, password-protected web server in front of [wayvnc](https://github.com/any1/wayvnc), which shares the Wayland desktop, and a phone-friendly client built on [noVNC](https://github.com/novnc/noVNC).
+## What it does
 
-## Features
+- **Your real desktop, live, as video** made by the graphics chip: light while things move, and sharp to the last pixel a moment after they stop. Where video isn't possible, plain pictures take over by themselves.
+- **Made for fingers.** Like a trackpad or like a phone, as you prefer: swipe, tap, hold to drag, scroll with momentum, pinch to zoom where your fingers are. Three fingers up open the keyboard, three sideways go to the next workspace, four up show all windows.
+- **What you scroll stays under your finger**, in every program. Each kind of program makes something else of the same movement, so it was measured for the common ones and is evened out.
+- **The whole keyboard types:** currency signs, accented letters and Cyrillic from a phone; every shortcut from a real keyboard. On a Mac, ⌘ is the Super key. All shortcuts your desktop describes can be searched and tapped in the menu.
+- **Copy and paste across both computers**, text and pictures. What a password manager copies is never shown.
+- **Sound** from the computer, even while its speakers are muted.
+- **The real pointer:** resize arrows at window edges, the text bar, the hand over links. It is drawn in your browser, so it moves without waiting for the line.
+- **Files:** look through your home folder, send files there, and fetch them.
+- **All windows at once**, like Mission Control on a Mac. Tap one and the phone zooms to it.
+- **Several monitors**, and zoom with a small map of the whole desktop.
+- **It comes back by itself** after a dead spot, another network, a pause in your pocket, or a restart of the desktop.
+- **Your desktop's colours** on Omarchy, on every screen of it.
+- **Gone when you are:** while nobody looks it takes no pictures, no processor time and about 20 MB (5 before the first visit).
 
-- **Your real desktop, live**, in any modern browser. On an iPhone it can be added to the home screen and runs full screen.
-- **A phone-first client:** trackpad and direct-touch modes, pinch to zoom, an arrow pad, an extra-keys bar above the phone keyboard, and a side menu (a tab on the right edge) modelled on Chrome Remote Desktop's: session options, input controls, send keys, clipboard, displays, picture quality and stats.
-- **Sharp at every zoom level:** the client draws only the part of the desktop that is on screen, at the screen's own resolution. (iPhone Safari blurs a very large scaled page layer, so zooming in by scaling the whole desktop turned it pixelated.) A pinch zooms where your fingers are, and the pointer comes along.
-- **Show all windows**, like Mission Control on a Mac: swipe up with four fingers, or tap the first button in the menu. Every window shows as a live thumbnail; tap one and the phone zooms to it, ready to use. On Hyprland with [Quickshell](https://quickshell.org) (`qs`) installed.
-- **The whole iPhone keyboard types:** currency symbols, accented letters and Cyrillic. On Hyprland, a generated keyboard layout covers every character the iPhone's English and Russian keyboards can type, and each start re-checks it against your shortcuts, so typing never fires one. On other compositors it uses plain US and offers to paste anything else.
-- **Sound** from the computer, streamed as Opus (PipeWire and ffmpeg).
-- **The real cursor shape** on the phone's pointer and a mouse's pointer: resize arrows on window edges, the text bar, the hand over links (Hyprland with an Xcursor theme, and `grim`).
-- **Files:** browse, upload to and download from your home folder.
-- **Clipboard both ways.** "Send and paste" puts your text on the desktop's clipboard and pastes it with Super+V (Omarchy's paste for every app, terminals included). Ctrl+Shift+V and Ctrl+V are one tap away in the menu for other desktops.
-- **Private by default:** it listens on 127.0.0.1 only. Reach it from your own devices with Tailscale (`remote-desktop-publish private`), or make the login page public on purpose (`remote-desktop-publish public`).
-- **A careful login:** scrypt-hashed password, 15-minute lockout after 5 wrong tries, 12-hour sessions.
-- **Theme colours** follow your Omarchy theme when there is one, on every screen: the sign-in page, the menu, and the connecting and disconnected screens (noVNC's own grey bars and logo are restyled).
-- **Smooth, quiet motion:** the menu slides in and its sections ease open, switches and buttons respond to a press, and drawn icons look the same on every phone. All of it turns off when the system's Reduce Motion setting is on.
-- **Tested:** an end-to-end suite drives the client in headless Chromium against a fake VNC server, so it never touches your desktop.
+## How fast
 
-## Requirements
+A whole new page of small text on a 4K screen, over a line 75 ms away (there and back), from pressing the key to seeing it:
 
-- A wlroots-based Wayland compositor (Hyprland, Sway, River, Wayfire, labwc and similar). GNOME and KDE use their own screen-sharing systems, which wayvnc doesn't support.
-- `wayvnc`, Python 3 with `aiohttp` (Arch: `python-aiohttp`; Debian/Ubuntu: `python3-aiohttp`; Fedora: `python3-aiohttp`), `curl`, `tar`, systemd user services.
-- Optional: `pw-record` (PipeWire) and `ffmpeg` for sound, `xkbcli` (libxkbcommon tools) for the extra keyboard characters, `qs` (Quickshell) for Show all windows, `grim` for the cursor shapes, and [Tailscale](https://tailscale.com) to reach it from your phone.
+| Line | readable after | sharp to the last pixel after |
+|---|---|---|
+| 50 Mbit/s | 133 ms | 165 ms |
+| 15 Mbit/s | 143 ms | 252 ms |
 
-Arch or Omarchy example:
+75 of these are the distance itself. Typing, moving and scrolling need far less than a whole page. Measured with `tests/speed.mjs` over a pretended line (`tests/line.sh`), with an AMD 780M.
+
+## What it needs
+
+- **A Wayland desktop that lets programs share the screen and type** (`ext-image-copy-capture`, `wlr-virtual-pointer`, `virtual-keyboard`, `ext-data-control`). It is tested on Hyprland 0.57. Others that have these, such as Sway 1.11 or newer, should work but are not tested; workspaces, the list of shortcuts, evened out scrolling and the overview need Hyprland. GNOME and KDE don't offer them.
+- **A graphics chip with OpenGL 4.5**, and for video one whose driver makes H.264 through VA-API (AMD and Intel do; NVIDIA's own driver doesn't, so you get plain pictures).
+- systemd, and to build it Rust 1.88 or newer and a C compiler.
+- For the rest, if you want it: PipeWire or PulseAudio and Opus for sound, [Quickshell](https://quickshell.org) (`qs`) for all windows at once, [Tailscale](https://tailscale.com) to reach it from your phone.
+
+Arch or Omarchy:
 
 ```bash
-sudo pacman -S wayvnc python-aiohttp ffmpeg libxkbcommon
+sudo pacman -S --needed rust base-devel libva libpulse opus
 ```
 
 ## Install
@@ -52,67 +61,76 @@ cd browser-remote-desktop
 ./install.sh
 ```
 
-The installer copies everything to `~/.local/share/remote-desktop`, downloads noVNC 1.6.0 (checksum-verified), adds the `remote-desktop-password` and `remote-desktop-publish` commands to `~/.local/bin`, installs two systemd user services (`wayvnc.service` and `webvnc.service`) and creates a random password in `~/.config/remote-desktop/initial-password.txt`. Running it again updates an existing install and keeps your password.
-
-Then:
+It builds the program, puts it into `~/.local/bin`, starts it as a service of your own (`remote-desktop.service`), makes a password (in `~/.config/remote-desktop/initial-password.txt`) and tells what works on your computer and what is missing. Then let your other devices in:
 
 ```bash
-remote-desktop-password          # optional: choose your own password
-remote-desktop-publish private   # reach it from your devices over Tailscale
+remote-desktop publish private
 ```
 
-Open the `https://` address it prints on your phone and sign in. On an iPhone, use Share > Add to Home Screen.
+Open the `https://` address it prints on your phone and sign in. On an iPhone, use Share > Add to Home Screen for the whole screen.
+
+**To update**, `git pull` and run `./install.sh` again. If the new version doesn't answer, the one before comes back by itself; `./install.sh --back` does that whenever you like. Your password stays. Version 1 (several programs in Python, with wayvnc and noVNC) is replaced the same way.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `remote-desktop-password` | Set a new password (at least 12 characters); logs out open sessions |
-| `remote-desktop-publish private` | Only devices signed in to your Tailscale can reach it |
-| `remote-desktop-publish public` | Anyone with the link can reach the login page (Tailscale Funnel) |
-| `remote-desktop-publish off` | Nobody but this computer |
-| `remote-desktop-publish status` | Show the current address |
+| `remote-desktop check` | Goes through every part and says what is missing |
+| `remote-desktop status` | Who is connected, how far away, over which line |
+| `remote-desktop password` | Choose another password; everybody has to sign in again |
+| `remote-desktop publish private` | Only devices signed in to your Tailscale can reach it |
+| `remote-desktop publish public` | Anyone with the link can reach the password page (Tailscale Funnel) |
+| `remote-desktop publish off` / `status` | Nobody but this computer / show the address |
+| `remote-desktop click X Y`, `key ctrl+l`, `type TEXT`, … | For scripts on this computer: `remote-desktop help` lists them |
+
+The service also answers `wayvncctl` at `$XDG_RUNTIME_DIR/remote-desktop/wayvnc-ctl.sock` (`client-list`, `output-list`, `output-set` and a few more), so scripts made for wayvnc go on working.
 
 ## How it works
 
 ```
-phone browser ──HTTPS──> tailscale serve ──> webvnc.py (127.0.0.1:6080) ──> wayvnc (private unix socket) ──> your Wayland desktop
+phone browser ──HTTPS, WebSocket──> tailscale serve ──> remote-desktop (127.0.0.1:6080) ──> your Wayland desktop
+       └───────direct line: WebTransport over UDP───────────────┘
 ```
 
-- `webvnc.py` (aiohttp) serves the login page, noVNC and the client, and pipes the browser's WebSocket to wayvnc's unix socket. It also streams sound, works out the cursor's shape (Hyprland shares named cursors as a blank image, so the bridge compares two tiny screenshots around the pointer, with and without the cursor, against the cursor theme) and handles files.
-- `start-wayvnc` starts wayvnc with the generated keyboard layout, or plain US if the layout can't be checked or compiled. If the computer has a graphics chip it may use, wayvnc also gets `--gpu`.
-- **Video instead of pictures:** with `--gpu`, wayvnc sends the screen as H.264 video to browsers that can play it. A full change of a 4K screen was 1.6 MB of JPEGs and is 0.2 MB of video; over a line 80 ms away it arrives after 134 ms instead of 358 (50 Mbit/s), or 209 ms instead of 973 (15 Mbit/s). `client/video.js` tells the browser the colours, watches that pictures come out, and goes back to still pictures on a device whose decoder fails twice. The menu has a switch for it under Picture quality.
-- `neatvnc/build.sh` builds a repaired copy of neatvnc 1.0.3, the library wayvnc sends pictures with. The original can stop sending for good on a fast line ([fixed by its author](https://github.com/any1/neatvnc/pull/204) after 1.0.3) and brightens dark colours in video. The copy also sends big changes light first (about half the size) and sharpens whatever has held still for a tenth of a second, a quarter of the screen at a time. `start-wayvnc` uses it only while your system has that same version; without it, 1.0.3 and older send still pictures.
-- **Opening the page:** `vnc.html` names all modules up front and gives every file an address with its version, so the browser keeps them until they change. Opening it again over a line 120 ms away takes 0.55 s instead of 2.45.
-- `keymap/make-keymap.py` builds and checks that layout (Hyprland only).
-- `overview/shell.qml` is the Show all windows overview, a small Quickshell program. If your desktop has an overview of its own, put a program (or a link to one) at `~/.config/remote-desktop/overview`: it is called with `open`, `close` or `state`, and `state` prints `open` or `closed`. The phone then opens yours. A Quickshell overview at `~/.config/show-all-windows/shell.qml` is used as well.
-- `client/` is the browser client: noVNC's modules with a phone-first interface layered on top. noVNC styles every button, select and slider on the page (a minimum width of 8em, a grey overlay, a 125 px clipped slider); `client/rd.css` undoes that for the client's own controls at the same specificity, so its class rules decide.
-- The bridge starts at boot, before your desktop session exists, so it reads the session's variables (`WAYLAND_DISPLAY`, `HYPRLAND_INSTANCE_SIGNATURE`) from the systemd user manager whenever it talks to the desktop.
+- **The screen** (`src/screen`): the window manager copies what changed into the chip's memory. A small program on the chip compares it, tile by tile, with what each browser has, and looks whether something only moved. Then a plan decides how fine every part may be so that the picture is there in time: new things first, coarser if they have to be, sharpened as soon as the line is free. The encoder is fed with that plan region by region, directly through VA-API.
+- **The line** (`src/serve/line.rs`, `talk.rs`): the program knows how much the line to each browser carries and never has more on its way than that, so nothing queues up. The page starts over the ordinary way through `tailscale serve` and changes over, in the middle of the conversation, to a direct one (WebTransport) when there is one: a lost packet holds up nothing else there, and it doesn't start slowly after every pause. It needs HTTPS certificates switched on in Tailscale, and `sudo tailscale set --operator=$USER` once.
+- **The hands** (`src/input`): pointer and keys go in through the same doors as a real mouse and keyboard. Momentum runs on the computer, so it is even on any line. Keys are let go when a phone goes silent, and pressed again when it speaks.
+- **The page** (`page`): plain JavaScript without any library, 150 KB, built into the program and sent as one answer. A browser can only be spoken to in its own language; everything else is Rust.
+- It starts with your login, before the desktop does, waits for it, and finds the next one by itself. If a vital part ever breaks, the whole program ends and is back within a second, and the pages connect again.
 
-## Security notes
+**Your own helpers**, if your desktop has them:
 
-- The bridge listens on 127.0.0.1 only. Nothing is reachable from the network until you publish it.
-- With `private`, only devices on your tailnet can open the page, and traffic is encrypted by Tailscale.
-- With `public`, anyone can reach the login page. Use a strong password, or stay private.
-- Whoever signs in controls your desktop and can read and write files in your home folder. Treat the password like your computer's password.
+- `~/.config/remote-desktop/overview`: a program that shows all windows at once. It is called with `open`, `close` or `state`, and `state` prints `open` or `closed`. Without one, `overview/shell.qml` does it with Quickshell.
+- `~/.local/bin/privacy-mode`: a program that covers the monitors while you work from elsewhere (`on`, `off`, `keep`). The menu then has a switch for it.
+
+Another port: `systemctl --user edit remote-desktop` and add `Environment=RD_PORT=6090` under `[Service]`.
+
+## Security
+
+- It listens on 127.0.0.1 only. Nothing is reachable from the network until you publish it.
+- The direct line is open on your Tailscale addresses only (UDP 6081), with Tailscale's certificate, and lets in nobody but a page that is signed in already: each gets a ticket that works once.
+- With `publish private`, only devices on your tailnet can open the page. With `public`, anyone can reach the password page: use a strong password, or stay private.
+- The password is kept as a scrypt hash. After five wrong tries nobody can try again for 15 minutes. Sessions last 12 hours, or 30 days if you choose to stay signed in, and end when the password changes.
+- Whoever signs in controls your desktop and can read and write the files in your home folder. Treat the password like your computer's password.
 
 ## Tests
 
 ```bash
-tests/run.sh
+cargo test --lib          # the parts for themselves
+tests/run.sh              # everything, with real browsers on a second desktop
 ```
 
-This needs `chromium` and noVNC installed (the installer's copy, or a system package). It starts a fake VNC server (its picture encodes each pixel's own position, so the tests can check what is drawn where), stand-ins for `hyprctl`, Quickshell and the session's variables, a throwaway bridge on 127.0.0.1:6091 and a headless Chromium, and never touches your real desktop. `tests/live/` holds optional keyboard tests that type into throwaway windows on a real Hyprland desktop; read its README first.
+`tests/run.sh` needs `chromium`, `node` and a second, invisible desktop to play with, so that it never touches yours: `RD_LAB` names a command that runs programs there (`run`, `bg`), presses its keys (`keys`), moves its mouse (`mouse`), asks its window manager (`ctl`) and takes its picture (`shot`). `tests/install.sh` tries the installer in a home folder of its own.
 
 ## Uninstall
 
 ```bash
-remote-desktop-publish off   # if you published it
-./uninstall.sh               # add --purge to delete the password too
+remote-desktop publish off   # if you published it
+./uninstall.sh               # --purge removes the password, too
 ```
 
 ## License
 
-MIT, see [LICENSE](LICENSE). noVNC (MPL-2.0) and wayvnc (ISC) are separate projects used as dependencies; see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT, see [LICENSE](LICENSE). What it is built with: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 Built with AI: Claude wrote the code, and it was designed and tested on a real Omarchy desktop.

@@ -4,10 +4,9 @@ pub enum Codec {
     /// Plain pictures of every place that changed. Every browser can show them, every computer can make them, but they
     /// need several times as many bytes: only where a video is not possible.
     Jpeg,
-    /// The video every browser plays and nearly every graphics chip makes.
+    /// The video every browser plays and nearly every graphics chip makes. (HEVC and AV1 would need a sixth less for the
+    /// same picture, measured; not everybody has them.)
     H264,
-    /// Needs an eighth less for the same picture, but not everybody has it.
-    Hevc,
 }
 
 impl Codec {
@@ -16,7 +15,6 @@ impl Codec {
         match self {
             Codec::Jpeg => "jpeg",
             Codec::H264 => "avc1.640034",
-            Codec::Hevc => "hvc1.1.6.L153.B0",
         }
     }
 
@@ -24,14 +22,8 @@ impl Codec {
         match name.split('.').next()? {
             "jpeg" => Some(Codec::Jpeg),
             "avc1" | "h264" => Some(Codec::H264),
-            "hvc1" | "hev1" | "hevc" => Some(Codec::Hevc),
             _ => None,
         }
-    }
-
-    /// Can we make it?
-    pub fn works(self) -> bool {
-        self != Codec::Hevc
     }
 
     /// Side of the squares that can have a sharpness of their own.
@@ -39,7 +31,6 @@ impl Codec {
         match self {
             Codec::Jpeg => 32,
             Codec::H264 => 16,
-            Codec::Hevc => 64,
         }
     }
 
@@ -48,7 +39,6 @@ impl Codec {
         match self {
             Codec::Jpeg => 0,
             Codec::H264 => 32,
-            Codec::Hevc => 52,
         }
     }
 

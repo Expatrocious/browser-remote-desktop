@@ -16,7 +16,7 @@ await withBoth(6192, async (s, b) => {
   await keys(p);
   closeAll();
   await until('the desktop to be empty', () => clients().length === 0);
-  lab('bg', 'chromium', '--ozone-platform=wayland', '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--disable-extensions', `--user-data-dir=${PROFILE}`, '--kiosk', `file://${REPO}/tests/new/probe.html`);
+  lab('bg', 'chromium', '--ozone-platform=wayland', '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--disable-extensions', `--user-data-dir=${PROFILE}`, '--kiosk', `file://${REPO}/tests/probe.html`);
   await until('the browser in the lab', () => probe(), 15000);
   await until('it to fill the screen', () => { const c = clients()[0]; return c.size[0] === 2400 && c.size[1] === 1350; });
   await sleep(500);

@@ -379,7 +379,7 @@ export class Menu {
       const a = film.about || {}, rows = [
         ['There and back', link.trip ? `${link.trip.toFixed(link.trip < 10 ? 1 : 0)} ms` : '…'], ['Way', link.way?.kind === 'direct' ? 'direct (WebTransport)' : 'through the web server'],
         ['The line carries', link.rate ? `${Math.round(link.rate * 8 / 1000)} Mbit/s` : '…'], ['Now', `${Math.round(per[0])} pictures, ${per[1] < 1000 ? `${Math.round(per[1])} kbit` : `${(per[1] / 1000).toFixed(1)} Mbit`} a second`],
-        ['Desktop', `${screen.size.w} × ${screen.size.h}`], ['Video', `${{ avc1: 'H.264', hvc1: 'HEVC', av01: 'AV1', jpeg: 'plain pictures' }[a.codec?.split('.')[0]] || '…'}${film.ms ? `, unpacked in ${film.ms.toFixed(1)} ms` : ''}${p.q ? `, q ${p.q}` : ''}`],
+        ['Desktop', `${screen.size.w} × ${screen.size.h}`], ['Video', `${{ avc1: 'H.264', jpeg: 'plain pictures' }[a.codec?.split('.')[0]] || '…'}${film.ms ? `, unpacked in ${film.ms.toFixed(1)} ms` : ''}${p.q ? `, q ${p.q}` : ''}`],
         ['Sound', sound.plays ? `${sound.plain ? 'plain' : 'Opus'}, ${sound.about.store} ms in store, ${sound.about.missed} holes` : 'off'], ['Page', PAGE],
       ];
       list.replaceChildren(...rows.flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]));

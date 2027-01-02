@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The installer, in a home folder of its own, with a stand-in for the service manager: nothing of this computer changes.
-cd "$(dirname "$0")/../.." || exit 1
+cd "$(dirname "$0")/.." || exit 1
 real="$PWD/target/release/remote-desktop"; T=$(mktemp -d /tmp/rdi.XXXXXX); n=0; bad=0
 trap 'stop_all; rm -rf "$T"' EXIT
 stop_all() { [[ -f $T/pid ]] && kill "$(cat "$T/pid")" 2>/dev/null; rm -f "$T/pid"; }

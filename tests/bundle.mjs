@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const root = new URL('../../', import.meta.url).pathname, rust = readFileSync(`${root}src/serve/page.rs`, 'utf8');
+const root = new URL('../', import.meta.url).pathname, rust = readFileSync(`${root}src/serve/page.rs`, 'utf8');
 const names = [...rust.match(/const SCRIPTS[^=]*= \[([\s\S]*?)\]/)[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 const all = 'const PAGE = "x";\n' + names.map((f) => readFileSync(`${root}page/${f}`, 'utf8').split('\n').filter((l) => !l.startsWith('import ')).map((l) => l.replace(/^export /, '')).join('\n')).join('\n');
 const box = mkdtempSync(join(tmpdir(), 'rd-bundle-')), file = join(box, 'all.mjs');

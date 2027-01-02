@@ -4,7 +4,7 @@ import { Checks, LAPTOP, close, desktopPage, shot, sleep, until, withBoth } from
 import { REPO, lab } from './server.mjs';
 
 if (!/ghostty/.test(lab('ctl', 'clients'))) {
-  lab('bg', 'ghostty', '--font-size=9', '-e', REPO + '/tests/new/pages.sh');
+  lab('bg', 'ghostty', '--font-size=9', '-e', REPO + '/tests/pages.sh');
   await until('the terminal', () => /ghostty/.test(lab('ctl', 'clients')), 10000);
   await sleep(1500);
 }

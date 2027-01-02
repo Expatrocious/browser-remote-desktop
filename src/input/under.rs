@@ -39,7 +39,7 @@ const PAUSE: f64 = 300.0;
 /// While the pointer moves and something is scrolled at the same time, not more looks than one in so many milliseconds.
 const BETWEEN: f64 = 150.0;
 
-/// What the files a program has open say about what it is made of. All measured (tests/new/follow.mjs), except Alacritty,
+/// What the files a program has open say about what it is made of. All measured (tests/follow.mjs), except Alacritty,
 /// Telegram and what Qt makes without Quick, whose own sources say so.
 fn built_with(maps: &str, height: f64) -> Way {
     let has = |name: &str| maps.contains(name);

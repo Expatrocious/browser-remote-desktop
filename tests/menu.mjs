@@ -175,7 +175,7 @@ async function laptop(s, b) {
   // numbers
   await p.run(() => { rd.menu.open(); rd.menu.go(rd.menu.connection); }); await sleep(1100);
   const rows = await p.run(() => Object.fromEntries([...document.querySelectorAll('.page:last-child dt')].map((d) => [d.textContent, d.nextSibling.textContent])));
-  c.ok('the numbers are there', /ms/.test(rows['There and back']) && /3840/.test(rows.Desktop) && /avc1/.test(rows.Video), rows);
+  c.ok('the numbers are there', /ms/.test(rows['There and back']) && /3840/.test(rows.Desktop) && /H\.264/.test(rows.Video), rows);
   c.is('no errors', p.errors, []);
   c.end();
 }

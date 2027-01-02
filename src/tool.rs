@@ -65,8 +65,7 @@ pub fn status() -> Result<()> {
         let what = match p["codec"].as_str().unwrap_or("") {
             "" => "nothing yet",
             "jpeg" => "plain pictures",
-            c if c.starts_with("avc") => "H.264 video",
-            _ => "HEVC video",
+            _ => "H.264 video",
         };
         println!("  page {}: {}, {what}, {:.0} ms away, {:.0} Mbit/s{}", p["id"], p["way"].as_str().unwrap_or("?"), p["trip"].as_f64().unwrap_or(0.0),
             p["rate"].as_f64().unwrap_or(0.0), if p["sound"] == true { ", with sound" } else { "" });

@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { until } from './browser.mjs';
 
-export const REPO = join(dirname(fileURLToPath(import.meta.url)), '../..');
+export const REPO = join(dirname(fileURLToPath(import.meta.url)), '..');
 export const PROGRAM = process.env.RD_PROGRAM || join(REPO, 'target/release/remote-desktop');
 export const LAB = process.env.RD_LAB || join(homedir(), 'Projects/omarchy-home/bin/desktop-lab');
 export const PASSWORD = 'correct horse battery';

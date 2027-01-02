@@ -14,7 +14,7 @@ const middle = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
 try {
   const p = await b.page('about:blank', { w: 912, h: 420, dots: 3, phone: true });
   if (!/ghostty/.test(lab('ctl', 'clients'))) {
-    lab('bg', 'ghostty', '--font-size=9', '-e', REPO + '/tests/new/pages.sh');
+    lab('bg', 'ghostty', '--font-size=9', '-e', REPO + '/tests/pages.sh');
     await until('the terminal', () => /ghostty/.test(lab('ctl', 'clients')), 10000);
     await sleep(800);
     lab('ctl', 'dispatch', 'hl.dsp.window.fullscreen({})');

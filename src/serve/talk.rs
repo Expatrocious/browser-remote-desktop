@@ -444,7 +444,7 @@ impl Talk {
 
 /// The first kind of picture the page names that we can make.
 pub fn codec(names: &Value) -> Codec {
-    names.as_array().into_iter().flatten().filter_map(|n| Codec::named(n.as_str()?)).find(|c| c.works()).unwrap_or(Codec::H264)
+    names.as_array().into_iter().flatten().find_map(|n| Codec::named(n.as_str()?)).unwrap_or(Codec::H264)
 }
 
 /// A conversation over a WebSocket, from its beginning to its end.

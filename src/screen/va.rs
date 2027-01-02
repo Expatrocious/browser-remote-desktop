@@ -58,7 +58,6 @@ fn profiles(codec: Codec) -> &'static [c_int] {
     match codec {
         Codec::Jpeg => &[],
         Codec::H264 => &[7, 6, 13],      // High, Main, Constrained Baseline
-        Codec::Hevc => &[17],
     }
 }
 
@@ -241,104 +240,6 @@ struct SliceH264 {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
-struct PictureHevc {
-    id: Id,
-    poc: i32,
-    flags: u32,
-    pad: [u32; 4],
-}
-
-impl PictureHevc {
-    const EMPTY: PictureHevc = PictureHevc { id: NONE, poc: 0, flags: 1, pad: [0; 4] };
-}
-
-#[repr(C)]
-struct SequenceHevc {
-    profile: u8,
-    level: u8,
-    tier: u8,
-    intra_period: u32,
-    intra_idr_period: u32,
-    ip_period: u32,
-    bits_per_second: u32,
-    width: u16,
-    height: u16,
-    fields: u32,
-    min_cb_minus3: u8,
-    diff_cb: u8,
-    min_tb_minus2: u8,
-    diff_tb: u8,
-    depth_inter: u8,
-    depth_intra: u8,
-    pcm: [u32; 4],
-    vui: u8,
-    vui_fields: u32,
-    aspect: u8,
-    sar: [u32; 2],
-    tick: u32,
-    scale: u32,
-    min_segmentation: u16,
-    max_bytes: u8,
-    max_bits: u8,
-    scc: u32,
-    pad: [u32; 7],
-}
-
-#[repr(C)]
-struct PictureParamHevc {
-    now: PictureHevc,
-    refs: [PictureHevc; 15],
-    coded: Id,
-    collocated: u8,
-    last: u8,
-    init_qp: u8,
-    qp_depth: u8,
-    cb: i8,
-    cr: i8,
-    tile_cols: u8,
-    tile_rows: u8,
-    col_width: [u8; 19],
-    row_height: [u8; 21],
-    merge_level: u8,
-    ctu_max: u8,
-    l0_minus1: u8,
-    l1_minus1: u8,
-    pps: u8,
-    nal: u8,
-    fields: u32,
-    level_plus1: u8,
-    reserved: u8,
-    scc: u16,
-    pad: [u32; 15],
-}
-
-#[repr(C)]
-struct SliceHevc {
-    first: u32,
-    count: u32,
-    kind: u8,
-    pps: u8,
-    l0_minus1: u8,
-    l1_minus1: u8,
-    l0: [PictureHevc; 15],
-    l1: [PictureHevc; 15],
-    luma_denom: u8,
-    chroma_denom: i8,
-    weights: [i8; 180],
-    merge_cand: u8,
-    qp_delta: i8,
-    cb: i8,
-    cr: i8,
-    beta: i8,
-    tc: i8,
-    fields: u32,
-    weight_at: u32,
-    weight_len: u32,
-    pad: [u32; 6],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy)]
 struct Roi {
     x: i16,
     y: i16,
@@ -424,7 +325,6 @@ const _: () = {
     assert!(size_of::<Packed>() == 28);
     assert!(size_of::<Segment>() == 48);
     assert!(size_of::<Export>() == 312);
-    assert!(size_of::<PictureHevc>() == 28);
 };
 
 /// A rectangle (x, y, width, height) that is drawn `delta` steps coarser, or sharper with a negative number.
@@ -561,7 +461,6 @@ impl Encoder {
         let made = (|| -> Result<Coded> {
             match self.codec {
                 Codec::H264 => self.h264(&mut list, key, count, next, qp)?,
-                Codec::Hevc => self.hevc(&mut list, key, count, next, qp)?,
                 Codec::Jpeg => bail!("that is no video"),
             }
             let rois: Vec<Roi> = regions.iter().take(self.regions)
@@ -612,9 +511,8 @@ impl Encoder {
     }
 
     fn quality(&self, list: &mut Vec<Id>) -> Result<()> {
-        let level = std::env::var("RD_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(self.speed);
-        if level > 0 {
-            self.buffer(list, MISC, &Quality { kind: 6, level, pad: [0; 4] })?;
+        if self.speed > 0 {
+            self.buffer(list, MISC, &Quality { kind: 6, level: self.speed, pad: [0; 4] })?;
         }
         Ok(())
     }
@@ -717,12 +615,6 @@ impl Encoder {
             s.qp_delta = qp as i8 - INIT_QP as i8;
             self.buffer(list, SLICE, &s)
         }
-    }
-
-    // ---- HEVC ----
-
-    fn hevc(&self, _list: &mut Vec<Id>, _key: bool, _count: u32, _next: usize, _qp: u8) -> Result<()> {
-        bail!("not written yet")
     }
 }
 
