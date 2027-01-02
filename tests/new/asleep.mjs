@@ -1,10 +1,10 @@
 // Nobody looks at the page: no pictures, later no connection, and everything at once when somebody comes back.
-import { Checks, LAPTOP, PHONE, desktopPage, sleep, withBoth } from './check.mjs';
+import { Checks, LAPTOP, PHONE, close, desktopPage, shot, sleep, withBoth } from './check.mjs';
 
 const hide = (p, on) => p.run((on) => { Object.defineProperty(document, 'hidden', { get: () => on, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); }, on);
 const pictures = (p) => p.run(() => rd.link.stats.pictures);
 
-await withBoth(6208, sleeping);
+await withBoth(6208, sleeping, { server: { env: { RD_WARM: '60' } } });
 
 async function sleeping(s, b) {
   const c = new Checks('nobody looks'), p = await desktopPage(b, s, PHONE, { real: true, settings: { bgPauseMs: 900 } }), q = await desktopPage(b, s, LAPTOP, { real: true });
@@ -23,6 +23,16 @@ async function sleeping(s, b) {
   await c.soon('hidden for longer, it hangs up', () => p.run(() => !rd.link.up), 2500);
   await hide(p, false);
   await c.soon('and is there again when you come back', () => p.run(() => rd.link.up && !!rd.screen.newest.shown), 2000);
-  c.is('no errors', p.errors, []);
+  // (everything was put away on the computer meanwhile, see RD_WARM)
+  await Promise.all([hide(p, true), hide(q, true)]); await sleep(1500);
+  const films = await q.run(() => rd.film.about.film);
+  await hide(q, false);
+  await c.soon('after a long sleep a new film begins', async () => (await q.run(() => rd.film.about.film)) !== films, 1500);
+  await sleep(1200);
+  const like = await close(q, shot());
+  c.ok(`with the right picture (${like.all} dB)`, like.all > 40, like);
+  await hide(p, false);
+  await c.soon('and the other one comes back, too', () => p.run(() => rd.link.up && !!rd.screen.newest.shown), 2000);
+  c.is('no errors', [...p.errors, ...q.errors], []);
   c.end();
 }

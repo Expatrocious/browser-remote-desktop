@@ -75,7 +75,7 @@ impl Desk {
         let desk = Desk { ask, wake, state: Arc::default(), touched: Arc::default() };
         let mine = desk.clone();
         crate::util::part("screen", 2048 * 1024, move || {
-            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, no_video: None, changed: Box::new(changed) }.run()
+            Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, no_video: None, left: None, warm: false, keep: std::env::var("RD_WARM").ok().and_then(|w| w.parse().ok()).unwrap_or(WARM), changed: Box::new(changed) }.run()
         })?;
         Ok(desk)
     }
@@ -121,6 +121,9 @@ struct Client {
 
 /// Time between two pictures for those who want to save bytes.
 const SLOWLY: f64 = 1000.0 / 30.0;
+/// So long (ms) everything is held ready after the last one has left, and for those who only looked away fifteen times as
+/// long. Beginning anew takes a twentieth of a second.
+const WARM: f64 = 20_000.0;
 /// After so many failures in a row another way is tried.
 const ENOUGH: u32 = 5;
 
@@ -151,6 +154,11 @@ struct Thread {
     trouble: Option<String>,
     /// why this computer makes no video, if it has been said already
     no_video: Option<String>,
+    /// since when nobody looks, and whether the chip still holds everything ready for the next one
+    left: Option<f64>,
+    warm: bool,
+    /// (`WARM`; the tests have less patience: RD_WARM)
+    keep: f64,
     changed: Box<dyn Fn(&State) + Send>,
 }
 
@@ -183,8 +191,18 @@ impl Thread {
             if let Some(e) = &mut self.eyes && e.watching.is_some() {
                 e.close();
             }
-            if self.viewers.is_empty() {
+            // (who comes back soon finds everything still warm)
+            let left = *self.left.get_or_insert(now());
+            let rest = left + if self.viewers.is_empty() { self.keep } else { self.keep * 15.0 };
+            if self.warm && now() >= rest {
+                self.viewers.iter_mut().for_each(|v| v.chain = None);
                 self.va = None;
+                self.warm = false;
+                if let Some(e) = &mut self.eyes {
+                    e.forget_gpu();
+                }
+                #[cfg(target_env = "gnu")]
+                unsafe { libc::malloc_trim(0) };
             }
             // the monitors are still of interest to those who ask; and a desktop that goes must be let go of
             if let Some(e) = &mut self.eyes {
@@ -194,8 +212,9 @@ impl Thread {
                     Err(_) => self.eyes = None,
                 }
             }
-            return f64::INFINITY;
+            return if self.warm { rest } else { f64::INFINITY };
         }
+        (self.left, self.warm) = (None, true);
         match self.look() {
             Ok(wait) => {
                 self.trouble = None;

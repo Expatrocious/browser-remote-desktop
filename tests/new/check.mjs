@@ -1,7 +1,8 @@
 // What the checks share: a server on the lab's desktop, a browser, pages that write down what they would send, and a list
 // of what was right and what was not.
+import { execFileSync } from 'node:child_process';
 import { Browser, sleep, until } from './browser.mjs';
-import { PASSWORD, REPO, Server } from './server.mjs';
+import { LAB, PASSWORD, REPO, Server } from './server.mjs';
 
 export { sleep, until };
 export const near = (a, b, e = 1) => Math.abs(a - b) <= e;
@@ -83,3 +84,20 @@ export async function press(p, code, k, more = {}) { await key(p, 'down', code, 
 export const way = ([x0, y0], [x1, y1], n = 10) => Array.from({ length: n + 1 }, (_, i) => [x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n]);
 export const sum = (did, what, i) => did.filter((d) => d[0] === what).reduce((a, d) => a + d[i], 0);
 export const names = (did, not = []) => did.map((d) => d[0]).filter((n) => !not.includes(n));
+
+// What is on the lab's screen right now.
+export const shot = () => execFileSync(LAB, ['run', 'grim', '-l', '1', '-'], { maxBuffer: 1 << 28 }).toString('base64');
+// How close the page's picture is to the real one, in dB (brightness), and the worst square of 32 pixels.
+export const close = (p, png) => p.run(async (png) => {
+  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0)), real = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+  const { w, h } = rd.screen.size, of = (image) => { const g = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0); return g.getImageData(0, 0, w, h).data; };
+  const a = of(rd.screen.frame), b = of(real), cols = Math.ceil(w / 32), tiles = new Float64Array(cols * Math.ceil(h / 32));
+  let sum = 0;
+  for (let i = 0, n = 0; i < a.length; i += 4, n++) {
+    const d = (a[i] - b[i]) * 0.2126 + (a[i + 1] - b[i + 1]) * 0.7152 + (a[i + 2] - b[i + 2]) * 0.0722;
+    sum += d * d;
+    tiles[((n / w | 0) >> 5) * cols + ((n % w) >> 5)] += d * d;
+  }
+  const db = (v) => +(10 * Math.log10(65025 / Math.max(v, 1e-9))).toFixed(1);
+  return { all: db(sum / (w * h)), worst: db(Math.max(...tiles) / 1024) };
+}, png);

@@ -1,24 +1,7 @@
 // Plain pictures instead of a video: where the browser can't unpack one, or the computer can't make one. What is on the
 // glass has to be what is on the desktop, just the same.
-import { execFileSync } from 'node:child_process';
-import { Checks, LAPTOP, desktopPage, sleep, until, withBoth } from './check.mjs';
-import { LAB, REPO, lab } from './server.mjs';
-
-const shot = () => execFileSync(LAB, ['run', 'grim', '-l', '1', '-'], { maxBuffer: 1 << 28 }).toString('base64');
-// How close the page's picture is to the real one, in dB (brightness), and the worst square of 32 pixels.
-const close = (p, png) => p.run(async (png) => {
-  const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0)), real = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
-  const { w, h } = rd.screen.size, of = (image) => { const g = new OffscreenCanvas(w, h).getContext('2d', { willReadFrequently: true }); g.drawImage(image, 0, 0); return g.getImageData(0, 0, w, h).data; };
-  const a = of(rd.screen.frame), b = of(real), cols = Math.ceil(w / 32), tiles = new Float64Array(cols * Math.ceil(h / 32));
-  let sum = 0;
-  for (let i = 0, n = 0; i < a.length; i += 4, n++) {
-    const d = (a[i] - b[i]) * 0.2126 + (a[i + 1] - b[i + 1]) * 0.7152 + (a[i + 2] - b[i + 2]) * 0.0722;
-    sum += d * d;
-    tiles[((n / w | 0) >> 5) * cols + ((n % w) >> 5)] += d * d;
-  }
-  const db = (v) => +(10 * Math.log10(65025 / Math.max(v, 1e-9))).toFixed(1);
-  return { all: db(sum / (w * h)), worst: db(Math.max(...tiles) / 1024) };
-}, png);
+import { Checks, LAPTOP, close, desktopPage, shot, sleep, until, withBoth } from './check.mjs';
+import { REPO, lab } from './server.mjs';
 
 if (!/ghostty/.test(lab('ctl', 'clients'))) {
   lab('bg', 'ghostty', '--font-size=9', '-e', REPO + '/tests/new/pages.sh');
