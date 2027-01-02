@@ -70,7 +70,7 @@ impl Sound {
     pub fn start(tell: impl Fn(&Packet) + Send + 'static, trouble: impl Fn(&str) + Send + 'static) -> Result<Sound> {
         let wish: Arc<(Mutex<Wish>, Condvar)> = Arc::default();
         let mine = wish.clone();
-        std::thread::Builder::new().name("sound".into()).stack_size(512 * 1024).spawn(move || {
+        crate::util::part("sound", 512 * 1024, move || {
             let mut why = String::new();
             loop {
                 {

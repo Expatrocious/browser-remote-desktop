@@ -54,7 +54,7 @@ impl Pointer {
             Arc::new(OwnedFd::from_raw_fd(fd))
         };
         let w = wake.clone();
-        std::thread::Builder::new().name("pointer".into()).stack_size(512 * 1024).spawn(move || run(asked, w, tell))?;
+        crate::util::part("pointer", 512 * 1024, move || run(asked, w, tell))?;
         Ok(Pointer { ask, wake })
     }
 

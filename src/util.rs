@@ -3,6 +3,27 @@
 use ring::rand::{SecureRandom as _, SystemRandom};
 use std::sync::{Mutex, MutexGuard};
 
+/// A part nothing works without, in a thread of its own. Should it ever break, the whole program ends: the service manager
+/// starts it anew, and the pages come back by themselves. Half of it living on would show a picture that stands still.
+pub fn part(name: &'static str, stack: usize, work: impl FnOnce() + Send + 'static) -> std::io::Result<()> {
+    std::thread::Builder::new().name(name.into()).stack_size(stack).spawn(move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            eprintln!("{name}: broken, ending");
+            std::process::exit(70);
+        }
+    }).map(|_| ())
+}
+
+/// The same for a task that goes on for as long as the program does.
+pub fn task(name: &'static str, work: impl Future<Output = ()> + Send + 'static) {
+    tokio::spawn(async move {
+        if tokio::spawn(work).await.is_err_and(|e| e.is_panic()) {
+            eprintln!("{name}: broken, ending");
+            std::process::exit(70);
+        }
+    });
+}
+
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub fn base64(data: &[u8]) -> String {

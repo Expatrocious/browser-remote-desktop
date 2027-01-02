@@ -70,7 +70,7 @@ impl Desk {
         };
         let desk = Desk { ask, wake, state: Arc::default(), touched: Arc::default() };
         let mine = desk.clone();
-        std::thread::Builder::new().name("screen".into()).spawn(move || {
+        crate::util::part("screen", 2048 * 1024, move || {
             Thread { asked, desk: mine, eyes: None, va: None, viewers: Vec::new(), watch, seen: None, again: 0.0, trouble: None, changed: Box::new(changed) }.run()
         })?;
         Ok(desk)

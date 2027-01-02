@@ -180,6 +180,36 @@ fn named(binds: &Value) -> Vec<(String, Vec<u16>)> {
     all
 }
 
+/// Goes to the next workspace of this monitor, or to the one before. After the last one comes the first again. (Turning the
+/// wheel with Super held would do the same, but Hyprland overhears that for a while after everything that was scrolled.)
+pub async fn space(by: i64, watching: Option<&str>) -> Result<Value> {
+    let (all, monitors) = tokio::try_join!(hypr::ask("workspaces"), hypr::ask("monitors"))?;
+    let m = monitors.as_array().into_iter().flatten().find(|m| m["name"].as_str() == watching).context("no such monitor")?;
+    let (names, at) = spaces(&all, watching, m["activeWorkspace"]["id"].as_i64().context("no workspace")?);
+    let to = (at + by).rem_euclid(names.len() as i64) as usize;
+    if names.len() > 1 {
+        let to = &names[to];
+        // (names are the user's own: nothing of them may end the text it stands in)
+        let which = if to.0 > 0 { to.0.to_string() } else { format!("name:{}", to.1.replace(['"', '\\', '\n'], "")) };
+        hypr::dispatch(&format!("hl.dsp.focus({{ workspace = \"{which}\" }})"), &format!("workspace {which}")).await?;
+    }
+    Ok(json!({ "k": "answer", "name": names[to].1, "of": names.len() }))
+}
+
+/// The workspaces of a monitor in their order, and which of them this one is.
+fn spaces(all: &Value, monitor: Option<&str>, now: i64) -> (Vec<(i64, String)>, i64) {
+    let mut names: Vec<(i64, String)> = all.as_array().into_iter().flatten()
+        .filter(|w| w["monitor"].as_str() == monitor && w["type"] != "special" && !w["name"].as_str().unwrap_or("").starts_with("special"))
+        .filter_map(|w| Some((w["id"].as_i64()?, w["name"].as_str()?.to_owned()))).collect();
+    if !names.iter().any(|n| n.0 == now) {
+        names.push((now, now.to_string()));
+    }
+    // (those with a name of their own have negative numbers, and come last)
+    names.sort_by_key(|n| (n.0 < 0, n.0.abs()));
+    let at = names.iter().position(|n| n.0 == now).expect("it is in there") as i64;
+    (names, at)
+}
+
 /// The window in front, as a part of the monitor that is looked at (all of 1 in each direction).
 pub async fn window(watching: Option<&str>) -> Value {
     let found = async {
@@ -202,6 +232,16 @@ pub async fn window(watching: Option<&str>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspaces_in_their_order() {
+        let w = |id: i64, name: &str, monitor: &str| json!({ "id": id, "name": name, "monitor": monitor });
+        let all = json!([w(7, "7", "A"), w(-1337, "music", "A"), w(2, "2", "A"), w(3, "3", "B"), w(-98, "special:scratchpad", "A")]);
+        let (names, at) = spaces(&all, Some("A"), 7);
+        assert_eq!((names.iter().map(|n| &*n.1).collect::<Vec<_>>(), at), (vec!["2", "7", "music"], 1));
+        assert_eq!(spaces(&all, Some("B"), 3), (vec![(3, "3".into())], 0));
+        assert_eq!(spaces(&json!([]), Some("B"), 4), (vec![(4, "4".into())], 0));
+    }
 
     #[test]
     fn shortcuts_by_name() {

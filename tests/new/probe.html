@@ -1,0 +1,21 @@
+<!doctype html><meta charset="utf-8"><title>probe</title>
+<style>body{margin:0;font:20px/40px monospace;height:60000px;background:#fff;color:#111}#t{position:absolute;left:100px;top:100px;width:900px;height:60px;font:24px monospace}#w{position:absolute;left:100px;top:300px;white-space:pre}</style>
+<textarea id="t"></textarea><div id="w">the quick brown fox jumps over the lazy dog, line one
+the quick brown fox jumps over the lazy dog, line two
+the quick brown fox jumps over the lazy dog, line three</div>
+<script>
+// What arrives here is written into the window's title, where the tests read it.
+const all = [], $ = (i) => document.getElementById(i);
+const wheel = { n: 0, sum: 0, last: [] };
+let n = 0;
+const show = () => { document.title = JSON.stringify({ n, y: Math.round(scrollY * 10) / 10, x: Math.round(scrollX), all: all.slice(-6), text: $('t').value.slice(-60), sel: String(getSelection()).slice(0, 40), wheel }); };
+const note = (...a) => { n++; all.push(a.join(' ')); show(); };
+for (const t of ['mousedown', 'mouseup', 'dblclick', 'contextmenu', 'auxclick']) addEventListener(t, (e) => { if (t === 'contextmenu' || e.button > 2) e.preventDefault(); note(t, e.button, Math.round(e.clientX), Math.round(e.clientY)); }, true);
+addEventListener('scroll', show);
+addEventListener('wheel', (e) => { wheel.n++; wheel.sum += e.deltaY; wheel.last = [...wheel.last.slice(-7), Math.round(e.deltaY)]; }, { passive: true });
+document.addEventListener('selectionchange', show);
+$('t').addEventListener('input', show);
+addEventListener('paste', (e) => { const f = e.clipboardData.files[0]; if (f) { e.preventDefault(); note('paste', f.type, f.size > 100); } });
+addEventListener('keydown', (e) => { if (e.key === 'F9') { e.preventDefault(); all.length = 0; n = 0; $('t').value = ''; getSelection().removeAllRanges(); scrollTo(0, 0); show(); } });
+show();
+</script>

@@ -11,6 +11,6 @@ side() { local jobs=() names=(); for n in "$@"; do (case $n in rust) cargo test 
 cargo build -q --release 2>/dev/null || { cargo build --release; exit 1; }
 "$LAB" ctl version > /dev/null 2>&1 || { echo "the lab's desktop does not run: $LAB start"; exit 1; }
 if [[ ${1:-page} == page ]]; then side bundle fingers staying; side keyboard mouse menu; side rust; fi
-if [[ ${1:-desk} == desk ]]; then for n in asleep hands control direct; do [[ -f tests/new/$n.mjs ]] && side $n; done; fi
+if [[ ${1:-desk} == desk ]]; then for n in asleep hands follow control direct; do [[ -f tests/new/$n.mjs ]] && side $n; done; fi
 (( bad )) && echo "NOT ALL RIGHT, $((SECONDS - began)) s" || echo "ALL RIGHT, $((SECONDS - began)) s"
 exit $bad

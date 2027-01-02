@@ -21,7 +21,7 @@ use crate::screen::pointer::{News, Pointer};
 use crate::screen::shape::Shape;
 use crate::session;
 use crate::sound::Sound;
-use crate::util::lock;
+use crate::util::{lock, task};
 use anyhow::{Context as _, Result};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -83,11 +83,16 @@ pub struct House {
     pub overview: tokio::sync::Mutex<()>,
     /// somebody looks after the overview of all windows, which is open
     looking: AtomicBool,
+    /// hears what happens on the desktop while somebody is here, and rings when a panel closed
+    ear: Mutex<Option<tokio::task::AbortHandle>>,
+    closed: Arc<tokio::sync::Notify>,
     pub clip: Option<Clip>,
     pub direct: quic::Direct,
     pointer: Option<Pointer>,
     sound: Option<Sound>,
     next: AtomicU64,
+    /// (some of what happens is told by threads that are none of its own)
+    tasks: tokio::runtime::Handle,
 }
 
 /// Where things lie. The tests put them elsewhere.
@@ -114,9 +119,10 @@ impl House {
         let hands = Hands::start();
         let (aim, told) = (hands.clone(), Arc::new(Mutex::new(Weak::<House>::new())));
         let to = told.clone();
-        let handle = tokio::runtime::Handle::current();
+        let tasks = tokio::runtime::Handle::current();
+        let handle = tasks.clone();
         let desk = Desk::start(std::env::var("RD_MONITOR").ok(), move |s| {
-            aim.aim(s.watching.clone());
+            aim.aim(s.monitors.iter().find(|m| Some(&m.name) == s.watching.as_ref()).cloned());
             if let Some(h) = lock(&to).upgrade() {
                 h.follow_pointer();
                 let s = s.clone();
@@ -161,7 +167,7 @@ impl House {
             home: std::env::var_os("RD_HOME").map(PathBuf::from).unwrap_or_else(session::home).canonicalize()?,
             door: login::Door::new(places.password.clone(), Some(places.state.join("sessions.json"))),
             page: page::Page::new(std::env::var_os("RD_PAGE").map(PathBuf::from)),
-            hub: Hub::default(), overview: Default::default(), looking: AtomicBool::new(false), direct: Default::default(), next: AtomicU64::new(1), desk, hands,
+            hub: Hub::default(), overview: Default::default(), looking: AtomicBool::new(false), ear: Default::default(), closed: Default::default(), direct: Default::default(), next: AtomicU64::new(1), desk, hands, tasks,
         });
         *lock(&told) = Arc::downgrade(&house);
         Ok(house)
@@ -174,9 +180,6 @@ impl House {
         t.words(&json!({ "k": "welcome", "id": t.id, "page": self.page.version(), "theme": theme::Theme::now().css(), "second": second }));
         let (house, talk) = (self.clone(), t.clone());
         tokio::spawn(async move {
-            if let Some(f) = hypr::number("input:touchpad:scroll_factor").await {
-                house.hands.scroll_factor(f);
-            }
             talk.words(&desktop::monitors(&house.desk.state()).await);
             talk.words(&desktop::privacy());
             talk.words(&desktop::overview().await);
@@ -192,7 +195,7 @@ impl House {
         self.listen();
     }
 
-    /// Looks after the pointer and the clipboard while somebody is there.
+    /// Looks after the pointer, the clipboard and the desktop's panels while somebody is there.
     fn follow_pointer(&self) {
         let any = self.hub.count() > 0;
         if let Some(p) = &self.pointer {
@@ -200,6 +203,28 @@ impl House {
         }
         if let Some(c) = &self.clip {
             c.watch(any);
+        }
+        let ear = &mut *lock(&self.ear);
+        if !any {
+            if let Some(e) = ear.take() {
+                e.abort();
+            }
+        } else if ear.is_none() {
+            let (hands, closed) = (self.hands.clone(), self.closed.clone());
+            *ear = Some(self.tasks.spawn(async move {
+                loop {
+                    hands.panel(None);
+                    let _ = hypr::events(|what, of| match what {
+                        "openlayer" => hands.panel(Some((of, true))),
+                        "closelayer" => {
+                            hands.panel(Some((of, false)));
+                            closed.notify_waiters();
+                        }
+                        _ => {}
+                    }).await;
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                }
+            }).abort_handle());
         }
     }
 
@@ -229,13 +254,8 @@ impl House {
         }
         let house = self.clone();
         tokio::spawn(async move {
-            let closed = Arc::new(tokio::sync::Notify::new());
-            let ring = closed.clone();
-            let ear = tokio::spawn(async move {
-                let _ = hypr::events(|what, _| if what == "closelayer" { ring.notify_one() }).await;
-            });
             loop {
-                let _ = tokio::time::timeout(Duration::from_millis(400), closed.notified()).await;
+                let _ = tokio::time::timeout(Duration::from_millis(400), house.closed.notified()).await;
                 let now = desktop::overview().await;
                 if now["open"] != true || house.hub.count() == 0 {
                     house.looking.store(false, Relaxed);
@@ -243,7 +263,6 @@ impl House {
                     break;
                 }
             }
-            ear.abort();
         });
     }
 
@@ -287,8 +306,8 @@ pub async fn run(places: Places) -> Result<()> {
     }
     // Only this computer can knock here. Others come through Tailscale's own door, which knows who they are.
     let door = tokio::net::TcpListener::bind(("127.0.0.1", places.port)).await.with_context(|| format!("port {}", places.port))?;
-    tokio::spawn(control::listen(house.clone()));
-    tokio::spawn(quic::keep(house.clone()));
+    task("control", control::listen(house.clone()));
+    task("direct line", quic::keep(house.clone()));
     eprintln!("remote desktop on http://127.0.0.1:{}", places.port);
     loop {
         match door.accept().await {

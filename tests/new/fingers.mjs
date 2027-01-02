@@ -76,9 +76,10 @@ async function trackpad(s, b) {
   await p.run(() => rd.menu.close()); await sleep(20);
   c.is('neither clicks', await p.settled(), []);
   await swipe(p, [0, 1, 2].map((i) => way([500 + i * 60, 250], [380 + i * 60, 250], 8)));
-  c.is('three to the left: the next workspace', await p.settled(), [['down', 125], ['wheel', 0, 1], ['up', 125]]);
+  c.is('three to the left: the next workspace', await p.settled(), [['space', 1]]);
   await swipe(p, [0, 1, 2].map((i) => way([400 + i * 60, 250], [520 + i * 60, 250], 8)));
-  c.is('three to the right: the one before', await p.settled(), [['down', 125], ['wheel', 0, -1], ['up', 125]]);
+  c.is('three to the right: the one before', await p.settled(), [['space', -1]]);
+  c.is('which is named', await p.run(() => document.querySelector('#toast.on')?.textContent), 'Workspace 2');
   await swipe(p, [0, 1, 2, 3].map((i) => way([300 + i * 60, 300], [300 + i * 60, 220], 8)));
   c.ok('four up: all windows', await p.run(() => noted === 1));
   c.is('and no click', await p.settled(), []);

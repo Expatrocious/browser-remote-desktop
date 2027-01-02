@@ -16,6 +16,15 @@ export class Windows extends Bell {
     });
   }
 
+  // The next workspace, or the one before. (Where the desktop can't be told: by the wheel, which means that on many.)
+  async step(by) {
+    const { link, send, toast } = this.rd;
+    try {
+      const s = await link.ask({ do: 'space', by });
+      toast(s.of > 1 ? `Workspace ${s.name}` : 'No other workspace is in use', 1100);
+    } catch { send.key(125, true); send.wheel(0, by); send.key(125, false); }
+  }
+
   async toggle() {
     const { link, screen, toast } = this.rd;
     if (!link.up || this.busy) return;

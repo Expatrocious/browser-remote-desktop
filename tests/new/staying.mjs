@@ -20,7 +20,7 @@ async function restarts(s, b) {
   c.ok('within a quarter of a second', st.at(-1)[1] - st[0][1] < 250, st);
   c.ok('and nobody has to read anything about it', !await p.run(() => document.querySelector('#wait').classList.contains('on')));
   const n = await pictures(p);
-  await c.soon('with a picture', async () => (await p.run(() => rd.screen.newest?.key)) || (await pictures(p)) > n);
+  await c.soon('with a picture', async () => (await p.run(() => !!rd.screen.newest?.key)) || (await pictures(p)) > n);
   // the program itself is started again (an update)
   await p.run(() => { states.length = 0; });
   await s.end();

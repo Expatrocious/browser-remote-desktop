@@ -3,8 +3,10 @@
 
 use super::keymap::{Keymap, State, Stroke};
 use super::packet::{Act, Guest, Packet};
+use super::under::Under;
+use crate::screen::eyes::Monitor;
 use crate::session::{self, now};
-use crate::util::lock;
+use crate::util::{lock, task};
 use anyhow::{Context as _, Result};
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
@@ -26,6 +28,11 @@ const SHORTCUT: u32 = 4 | 8 | 64;
 const SILENCE: f64 = 180.0;
 /// How quickly things that were pushed slow down, each millisecond: as on an iPhone.
 const SLOWER: f64 = 0.998;
+/// After so long without a movement the fingers have left.
+const LEFT: f64 = 250.0;
+/// Between the small steps that come first: a program that hears two at once takes them for one. (The clock that wakes us
+/// counts whole milliseconds: this makes one of it, a whole one would make two.)
+const APART: f64 = 0.3;
 /// Steps of what rolls on: two for every picture of a usual monitor.
 const STEP: f64 = 1000.0 / 120.0;
 
@@ -51,6 +58,17 @@ struct Body {
     told: (u32, u32, u32, u32),
 }
 
+/// Scrolling in one go, until the fingers have left. (Some programs want to be told when that is.)
+#[derive(Default)]
+struct Gesture {
+    /// down, across
+    axes: [bool; 2],
+    last: f64,
+    /// so many small steps still come first, each at a moment of its own, and this waits for them
+    small: u8,
+    kept: (f64, f64),
+}
+
 struct Roll {
     guest: u64,
     speed: (f64, f64),
@@ -66,8 +84,9 @@ struct Inner {
     aim: Option<String>,
     guests: HashMap<u64, Guest>,
     roll: Option<Roll>,
-    /// what the window manager makes of one unit of a finger's scrolling
-    factor: f64,
+    gesture: Option<Gesture>,
+    /// what is being scrolled
+    under: Under,
     /// where we put the pointer, if it is still there
     place: Option<(u16, u16)>,
     moved: f64,
@@ -187,26 +206,31 @@ impl Body {
 
 impl Hands {
     pub fn start() -> Arc<Hands> {
-        let hands = Arc::new(Hands { inner: Mutex::new(Inner { factor: 1.0, ..Inner::default() }), awake: Default::default() });
+        let hands = Arc::new(Hands { inner: Default::default(), awake: Default::default() });
         let h = hands.clone();
-        tokio::spawn(async move {
+        task("input", async move {
             loop {
-                match h.beat() {
-                    Some(wait) => tokio::time::sleep(wait).await,
-                    None => h.awake.notified().await,
-                }
+                let wait = h.beat().unwrap_or(Duration::from_secs(3600));
+                let _ = tokio::time::timeout(wait, h.awake.notified()).await;
             }
         });
         hands
     }
 
     /// The monitor that is looked at from now on.
-    pub fn aim(&self, monitor: Option<String>) {
-        lock(&self.inner).aim = monitor;
+    pub fn aim(&self, monitor: Option<Monitor>) {
+        let mut i = lock(&self.inner);
+        i.aim = monitor.as_ref().map(|m| m.name.clone());
+        i.under.monitor = monitor;
     }
 
-    pub fn scroll_factor(&self, f: f64) {
-        lock(&self.inner).factor = if f > 0.01 { f } else { 1.0 };
+    /// A panel of the desktop opened or closed. None: the desktop itself is gone.
+    pub fn panel(&self, which: Option<(&str, bool)>) {
+        let under = &mut lock(&self.inner).under;
+        match which {
+            Some((name, open)) => under.panel(name, open),
+            None => under.forget(),
+        }
     }
 
     /// The pointer is there now. If that is somewhere else than where we put it, somebody else or a program moved it.
@@ -272,7 +296,7 @@ impl Hands {
         let done = g.done;
         let back = std::mem::take(&mut g.paused);
         i.run(guest, t, todo, back);
-        let busy = i.roll.is_some() || i.guests.values().any(|g| !g.keys.is_empty());
+        let busy = i.roll.is_some() || i.gesture.is_some() || i.guests.values().any(|g| !g.keys.is_empty());
         drop(i);
         if busy {
             self.awake.notify_one();
@@ -306,6 +330,13 @@ impl Hands {
                 wait = STEP;
                 i.roll = Some(r);
             }
+        }
+        if i.gesture.as_ref().is_some_and(|g| g.kept != (0.0, 0.0)) {
+            i.wake(t);
+            wait = APART;
+        } else if let Some(g) = &i.gesture && i.roll.is_none() {
+            let left = g.last + LEFT - t;
+            if left <= 0.0 { i.finish() } else { wait = wait.min(left + 1.0) }
         }
         let mut silent = Vec::new();
         for (id, g) in i.guests.iter().filter(|(_, g)| !g.keys.is_empty() && !g.paused) {
@@ -378,25 +409,89 @@ impl Inner {
     }
 
     fn go(&mut self, t: f64, p: (u16, u16)) {
+        self.finish();
         (self.place, self.moved) = (Some(p), now());
-        let aim = self.aim.clone();
         let Some(b) = &mut self.body else { return };
-        let pointer = b.pointer(&aim);
+        let pointer = b.pointer(&self.aim);
         pointer.motion_absolute(ms(t), p.0 as u32, p.1 as u32, WHOLE, WHOLE);
         pointer.frame();
     }
 
     fn scroll(&mut self, t: f64, x: f64, y: f64) {
-        let (aim, f) = (self.aim.clone(), self.factor);
+        if (x, y) == (0.0, 0.0) {
+            return;
+        }
+        if self.under.is_new(self.place) {
+            self.finish();
+            self.under.begin(self.place);
+        }
+        let first = self.under.way().first;
+        let new = self.gesture.is_none();
+        let g = self.gesture.get_or_insert(Gesture { small: first, ..Default::default() });
+        (g.axes, g.last) = ([g.axes[0] || y != 0.0, g.axes[1] || x != 0.0], now());
+        if g.small == 0 && g.kept == (0.0, 0.0) {
+            return self.push(t, x, y);
+        }
+        g.kept = (g.kept.0 + x, g.kept.1 + y);
+        if new {
+            self.wake(t);
+        }
+    }
+
+    /// The next small step, and after the last one what waited for them.
+    fn wake(&mut self, t: f64) {
+        let Some(g) = &mut self.gesture else { return };
+        let (x, y) = g.kept;
+        if g.small == 0 {
+            g.kept = (0.0, 0.0);
+            return self.push(t, x, y);
+        }
+        g.small -= 1;
+        // (a whole unit each, or it would take them for a mouse's wheel)
+        let step = if x.abs() > y.abs() { (x.signum(), 0.0) } else { (0.0, y.signum()) };
+        if g.small == 0 {
+            // (that one counts already)
+            g.kept = (x - step.0, y - step.1);
+        }
+        // (each at another time, or it would skip them)
+        let t = t - g.small as f64;
+        self.push(t, step.0, step.1);
+    }
+
+    fn push(&mut self, t: f64, x: f64, y: f64) {
+        let (x, y) = self.under.share(x, y);
+        let source = if self.under.way().finger { AxisSource::Finger } else { AxisSource::Continuous };
         let Some(b) = &mut self.body else { return };
-        let pointer = b.pointer(&aim);
+        let pointer = b.pointer(&self.aim);
         for (axis, v) in [(Axis::VerticalScroll, y), (Axis::HorizontalScroll, x)] {
             if v != 0.0 {
-                pointer.axis(ms(t), axis, v / f);
+                pointer.axis(ms(t), axis, v);
+                pointer.axis_source(source);
+            }
+        }
+        pointer.frame();
+    }
+
+    /// Tells the program that the fingers have left, and had rested for a while before that: some would let things roll on
+    /// by themselves otherwise. We do that here, in the same way for all.
+    fn finish(&mut self) {
+        let Some(g) = self.gesture.take() else { return };
+        if g.kept != (0.0, 0.0) {
+            self.push(now(), g.kept.0, g.kept.1);
+        }
+        let Some(b) = &mut self.body else { return };
+        if !self.under.way().finger {
+            return;
+        }
+        let pointer = b.pointer(&self.aim);
+        for (axis, used) in [Axis::VerticalScroll, Axis::HorizontalScroll].into_iter().zip(g.axes) {
+            if used {
+                pointer.axis_stop(ms(now()) + LEFT as u32, axis);
                 pointer.axis_source(AxisSource::Finger);
             }
         }
         pointer.frame();
+        self.under.over();
     }
 
     fn act(&mut self, guest: u64, t: f64, act: Act) {
@@ -429,12 +524,13 @@ impl Inner {
                 if Some(p) != self.place {
                     self.go(t, p);
                 }
+                self.finish();
                 self.button(t, b, down);
             }
             Act::Wheel(x, y) => {
                 self.roll = None;
-                let aim = self.aim.clone();
-                let pointer = self.body.as_mut().expect("looked at before").pointer(&aim);
+                self.finish();
+                let pointer = self.body.as_mut().expect("looked at before").pointer(&self.aim);
                 for (axis, n) in [(Axis::VerticalScroll, y), (Axis::HorizontalScroll, x)] {
                     if n != 0 {
                         pointer.axis_discrete(ms(t), axis, n as f64 * 15.0, n as i32);
@@ -454,9 +550,8 @@ impl Inner {
     }
 
     fn button(&mut self, t: f64, b: u8, down: bool) {
-        let aim = self.aim.clone();
         let Some(body) = &mut self.body else { return };
-        let pointer = body.pointer(&aim);
+        let pointer = body.pointer(&self.aim);
         let code = [0x110, 0x112, 0x111, 0x113, 0x114][b as usize];
         pointer.button(ms(t), code, if down { ButtonState::Pressed } else { ButtonState::Released });
         pointer.frame();

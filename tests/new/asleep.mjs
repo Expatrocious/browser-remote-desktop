@@ -22,7 +22,7 @@ async function sleeping(s, b) {
   await hide(p, true);
   await c.soon('hidden for longer, it hangs up', () => p.run(() => !rd.link.up), 2500);
   await hide(p, false);
-  await c.soon('and is there again when you come back', () => p.run(() => rd.link.up && rd.screen.newest.shown), 2000);
+  await c.soon('and is there again when you come back', () => p.run(() => rd.link.up && !!rd.screen.newest.shown), 2000);
   c.is('no errors', p.errors, []);
   c.end();
 }

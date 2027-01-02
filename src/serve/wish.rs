@@ -89,6 +89,7 @@ async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> 
             tokio::time::sleep(Duration::from_millis(v["after"].as_u64().unwrap_or(0).min(2000))).await;
             desktop::window(house.desk.state().watching.as_deref()).await
         }
+        "space" => desktop::space(v["by"].as_i64().unwrap_or(1).signum(), house.desk.state().watching.as_deref()).await?,
         "sound" => {
             talk.hears.store(if v["on"] == true { 1 + (v["plain"] == true) as u8 } else { 0 }, Relaxed);
             house.listen();

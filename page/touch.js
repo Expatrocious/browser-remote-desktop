@@ -147,7 +147,7 @@ export class Touch {
       else if (this.kind === 'three' && Math.abs(dx) > SWIPE * 1.3 && Math.abs(dx) > Math.abs(dy) * 1.5) {
         this.swiped = 'side';
         // the desktop goes with the fingers
-        send.key(125, true); send.wheel(0, dx < 0 ? 1 : -1); send.key(125, false);
+        rd.windows.step(dx < 0 ? 1 : -1);
       }
     }
   }

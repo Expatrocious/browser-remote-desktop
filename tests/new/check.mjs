@@ -11,7 +11,7 @@ export class Checks {
   ok(what, is, more) { if (is) this.good++; else { this.bad.push(what); console.log(`  NO  ${what}${more === undefined ? '' : '   ' + JSON.stringify(more).slice(0, 400)}`); } return is; }
   is(what, got, want) { return this.ok(what, JSON.stringify(got) === JSON.stringify(want), { got, want }); }
   // the same after a moment at the latest
-  async soon(what, f, ms = 2500) { let last; try { await until(what, async () => (last = await f()), ms); return this.ok(what, true); } catch { return this.ok(what, false, last); } }
+  async soon(what, f, ms = 2500) { let last; try { await until(what, async () => (last = await f()) === true, ms); return this.ok(what, true); } catch { return this.ok(what, false, last); } }
   end() {
     console.log(`${this.bad.length ? 'FAILED' : 'passed'}  ${this.name}: ${this.good} of ${this.good + this.bad.length}, ${((Date.now() - this.at) / 1000).toFixed(1)} s`);
     if (this.bad.length) process.exitCode = 1;
@@ -60,7 +60,7 @@ function listen() {
   s.allUp = function () { this.keys.clear(); did.push(['allUp']); };
   // what would be put on the desktop's clipboard, too
   const ask = rd.link.ask;
-  rd.link.ask = function (o, ms) { if (o.do !== 'clip') return ask.call(this, o, ms); did.push(['clip', o.text, o.keys]); return Promise.resolve({}); };
+  rd.link.ask = function (o, ms) { if (o.do === 'space') { did.push(['space', o.by]); return Promise.resolve({ name: '2', of: 3 }); } if (o.do !== 'clip') return ask.call(this, o, ms); did.push(['clip', o.text, o.keys]); return Promise.resolve({}); };
   rd.clip.post = async (data, keys) => { did.push(['post', data.type, data.size, keys]); };
 }
 
