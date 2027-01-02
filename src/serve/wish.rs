@@ -2,7 +2,7 @@
 
 use super::talk::{Talk, codec};
 use super::{House, desktop};
-use crate::screen::desk::Ask;
+use crate::screen::desk::{Ask, COPY};
 use crate::screen::plan::Area;
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
@@ -53,7 +53,7 @@ async fn wish(house: &Arc<House>, talk: &Arc<Talk>, v: &Value) -> Result<Value> 
     Ok(match v["do"].as_str().unwrap_or("") {
         "watch" => {
             let (s, name) = (house.desk.state(), v["name"].as_str().unwrap_or(""));
-            let name = if desktop::privacy_on() && !name.starts_with(desktop::COPY) { format!("{}{name}", desktop::COPY) } else { name.to_owned() };
+            let name = if desktop::privacy_on() && !name.starts_with(COPY) { format!("{COPY}{name}") } else { name.to_owned() };
             if !s.monitors.iter().any(|m| m.name == name) {
                 bail!("there is no such monitor");
             }

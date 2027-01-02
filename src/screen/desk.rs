@@ -45,6 +45,9 @@ pub enum Event {
     Trouble(String),
 }
 
+/// With the privacy screen on, the real monitors show a cover. What can be looked at then is a private copy of each.
+pub const COPY: &str = "PRIVACY-";
+
 /// What everybody may know without asking the thread.
 #[derive(Default, Clone)]
 pub struct State {
@@ -314,10 +317,12 @@ impl Thread {
         Ok(true)
     }
 
-    /// The monitor that was asked for, or the first one if it is not there.
+    /// The monitor that was asked for, or the first one if it is not there. (Before it a private copy: there is one only while
+    /// the real monitors are covered.)
     fn which(&self) -> Option<String> {
         let all = self.eyes.as_ref()?.monitors();
-        all.iter().find(|m| Some(&m.name) == self.watch.as_ref()).or(all.first()).map(|m| m.name.clone())
+        let asked = all.iter().find(|m| Some(&m.name) == self.watch.as_ref());
+        asked.or_else(|| all.iter().find(|m| m.name.starts_with(COPY))).or(all.first()).map(|m| m.name.clone())
     }
 
     /// Lets everybody know which monitors there are and which one is looked at (or would be, if somebody looked).

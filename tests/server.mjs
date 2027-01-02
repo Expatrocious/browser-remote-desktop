@@ -31,7 +31,7 @@ export class Server {
   async run(how = this.how) {
     const s = this, { port, inLab, env, page, near } = this.how = how;
     // (outside the lab it must never find the real desktop by itself)
-    const own = { ...(inLab ? {} : { WAYLAND_DISPLAY: 'nowhere', HYPRLAND_INSTANCE_SIGNATURE: 'nowhere', DISPLAY: '' }), RD_OWN_SESSION: '1', RD_PORT: port, RD_HASH_FILE: join(s.dir, 'password'), RD_STATE: join(s.dir, 'state'), RD_HOME: join(s.dir, 'home'), ...(page ? { RD_PAGE: page } : {}), ...env };
+    const own = { ...(inLab ? {} : { WAYLAND_DISPLAY: 'nowhere', HYPRLAND_INSTANCE_SIGNATURE: 'nowhere', DISPLAY: '' }), RD_OWN_SESSION: '1', RD_DIRECT: 'off', RD_PORT: port, RD_HASH_FILE: join(s.dir, 'password'), RD_STATE: join(s.dir, 'state'), RD_HOME: join(s.dir, 'home'), ...(page ? { RD_PAGE: page } : {}), ...env };
     const command = [...near, ...(inLab ? [LAB, 'run', 'env', ...Object.entries(own).map(([k, v]) => `${k}=${v}`), PROGRAM, 'serve'] : [PROGRAM, 'serve'])];
     s.proc = spawn(command[0], command.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...(inLab ? {} : own) }, detached: true });
     s.said = '';

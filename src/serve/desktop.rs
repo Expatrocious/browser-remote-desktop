@@ -2,7 +2,7 @@
 
 use crate::hypr;
 use crate::input::keymap;
-use crate::screen::desk::State;
+use crate::screen::desk::{COPY, State};
 use crate::screen::eyes::Monitor;
 use crate::session;
 use anyhow::{Context as _, Result, bail};
@@ -31,9 +31,6 @@ fn from_env(name: &str, usual: impl FnOnce() -> PathBuf) -> PathBuf {
 fn json_file(p: &Path) -> Value {
     std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
 }
-
-/// With the privacy screen on, the real monitors show a cover. What can be looked at then is a private copy of each.
-pub const COPY: &str = "PRIVACY-";
 
 /// The monitors to choose from, in the order they stand on the desk.
 pub async fn monitors(s: &State) -> Value {
