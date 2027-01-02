@@ -172,9 +172,11 @@ export class Arrows {
     const on = this.rd.link.up && !!this.rd.settings.get('arrows');
     this.box.classList.toggle('on', on);
     if (!on) return;
-    const a = this.room(), p = this.pos || { x: 1, y: 1 };
-    this.box.style.left = Math.round(a.l + a.w * clamp(+p.x, 0, 1)) + 'px';
-    this.box.style.top = Math.round(a.t + a.h * clamp(+p.y, 0, 1)) + 'px';
+    const a = this.room(), p = this.pos || { x: 1, y: 1 }, top = Math.round(a.t + a.h * clamp(+p.y, 0, 1));
+    // (unless it was put there: not over the tabs)
+    const tabs = this.rd.tabs.box.getBoundingClientRect(), beside = !this.pos && top < tabs.bottom && top + this.box.offsetHeight > tabs.top ? tabs.width - 6 : 0;
+    this.box.style.left = Math.round(a.l + a.w * clamp(+p.x, 0, 1) - beside) + 'px';
+    this.box.style.top = top + 'px';
   }
 }
 

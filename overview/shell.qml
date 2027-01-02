@@ -3,9 +3,8 @@
 // Click a number, scroll, or press 1-5 to switch and see that workspace's windows.
 // Drag a window onto a number to move it there, or onto + to make a new workspace.
 // Click a window (or arrows + Enter) to jump there. Esc or a backdrop click closes.
-// Runs as its own short-lived Quickshell process: `qs -p shell.qml`. The remote desktop opens it
-// from the phone (webvnc.py /api/overview). webvnc.py prefers ~/.config/show-all-windows/shell.qml
-// when that exists (your own copy).
+// Runs as its own short-lived Quickshell process: `qs -p shell.qml`. The remote desktop brings it along for desktops that
+// have no overview of their own (one that has brings a program for it: ~/.config/remote-desktop/overview).
 import QtQuick
 import Quickshell
 import Quickshell.Io

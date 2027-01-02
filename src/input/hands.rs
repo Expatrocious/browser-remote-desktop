@@ -314,6 +314,12 @@ impl Hands {
         i.let_go(&mut g, true);
     }
 
+    /// The program ends: nothing stays pressed on the desktop.
+    pub fn end(&self) {
+        let all: Vec<u64> = lock(&self.inner).guests.keys().copied().collect();
+        all.into_iter().for_each(|g| self.leave(g));
+    }
+
     /// What goes on by itself. Gives how long it can rest, or None: until somebody does something.
     fn beat(&self) -> Option<Duration> {
         let mut i = lock(&self.inner);

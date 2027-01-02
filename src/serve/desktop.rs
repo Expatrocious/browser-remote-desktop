@@ -101,16 +101,27 @@ fn quickshell() -> PathBuf {
     from_env("RD_QS", || PathBuf::from("qs"))
 }
 
+/// Ours lies in this program. Quickshell wants a file.
+fn ours() -> Result<PathBuf> {
+    const QML: &str = include_str!("../../overview/shell.qml");
+    let dir = session::runtime_dir().join("remote-desktop/overview");
+    let file = dir.join("shell.qml");
+    if !std::fs::read_to_string(&file).is_ok_and(|s| s == QML) {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&file, QML)?;
+    }
+    Ok(file)
+}
+
 async fn who_shows_windows() -> Option<(Overview, bool)> {
     let own = from_env("RD_OVERVIEW", || session::home().join(".config/remote-desktop/overview"));
     if runs(&own) && let Ok((true, said)) = run(&own, &["state"], 3, &[]).await && ["open", "closed"].contains(&&*said) {
         return Some((Overview::Own(own), said == "open"));
     }
-    let places = match std::env::var_os("RD_OVERVIEW_QML") {
-        Some(p) => vec![PathBuf::from(p)],
-        None => vec![session::home().join(".config/show-all-windows/shell.qml"), session::home().join(".local/share/remote-desktop/overview/shell.qml")],
+    let qml = match std::env::var_os("RD_OVERVIEW_QML") {
+        Some(p) => PathBuf::from(p),
+        None => ours().ok()?,
     };
-    let qml = places.into_iter().find(|p| p.is_file())?;
     let (_, said) = run(&quickshell(), &["list", "--json", "-p", qml.to_str()?], 3, &[]).await.ok()?;
     let open = serde_json::from_str::<Value>(&said).is_ok_and(|v| v.as_array().is_some_and(|a| !a.is_empty()));
     Some((Overview::Ours(qml), open))
@@ -173,7 +184,7 @@ fn named(binds: &Value) -> Vec<(String, Vec<u16>)> {
         };
         let held = [(64, 125), (4, 29), (8, 56), (1, 42)].into_iter().filter(|(bit, _)| mask & bit != 0).map(|(_, k)| k);
         let keys: Vec<u16> = held.chain(key).collect();
-        if !all.iter().any(|(n, k)| n == name || *k == keys) {
+        if !all.iter().any(|(_, k)| *k == keys) {
             all.push((name.to_owned(), keys));
         }
     }
@@ -254,6 +265,7 @@ mod tests {
             b("XF86Launch9", 0, 0, "Nothing we could press"), b("B", 0, 65, "Browser"), b("RETURN", 0, 65, "Browser"), b("K", 0, 64, "")]);
         let found = named(&all);
         let found: Vec<(&str, &[u16])> = found.iter().map(|(n, k)| (&**n, &**k)).collect();
-        assert_eq!(found, [("Terminal", &[125, 28][..]), ("Move window to workspace 1", &[125, 42, 2]), ("Clear", &[125, 42, 51]), ("Browser", &[125, 42, 48])]);
+        assert_eq!(found, [("Terminal", &[125, 28][..]), ("Move window to workspace 1", &[125, 42, 2]), ("Clear", &[125, 42, 51]), ("Browser", &[125, 42, 48]),
+            ("Browser", &[125, 42, 28])]);
     }
 }

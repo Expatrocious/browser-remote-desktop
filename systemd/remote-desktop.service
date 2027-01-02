@@ -1,0 +1,20 @@
+[Unit]
+Description=Remote desktop: this screen in any browser, behind a password
+Documentation=https://github.com/Expatrocious/browser-remote-desktop
+# There is no order between this and the desktop session, on purpose: it starts with the login, waits until there is a
+# desktop, and finds the next one by itself when the desktop starts anew. It never gives up.
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/remote-desktop serve
+Restart=always
+RestartSec=500ms
+RestartSteps=6
+RestartMaxDelaySec=15
+NoNewPrivileges=yes
+# In front when the computer is busy, beside the window manager: a picture that comes late is felt at once.
+Slice=session.slice
+CPUWeight=500
+
+[Install]
+WantedBy=default.target

@@ -72,7 +72,7 @@ label.knock { position: fixed; left: -200px; top: 0; opacity: 0; pointer-events:
 #map .seen { position: absolute; border: 2px solid var(--accent); border-radius: 4px; background: rgb(var(--accent-rgb) / .14); box-shadow: 0 0 0 999px rgb(0 0 0 / .3); pointer-events: none; }
 #keys.on ~ #zoom { bottom: calc(62px + max(var(--b), var(--low))); }
 #keys.on ~ #map { bottom: calc(111px + max(var(--b), var(--low))); }
-#arrows { position: fixed; z-index: 4; display: none; grid-template: "grip up x" 52px "left down right" 52px / 52px 52px 52px; gap: 6px; padding: 6px; border-radius: 20px; touch-action: none; }
+#arrows { position: fixed; z-index: 5; display: none; grid-template: "grip up x" 52px "left down right" 52px / 52px 52px 52px; gap: 6px; padding: 6px; border-radius: 20px; touch-action: none; }
 #arrows.on { display: grid; }
 #arrows button { border-radius: 14px; display: grid; place-items: center; touch-action: none; }
 #arrows .key { background: var(--tint); transition: transform .1s, background-color .1s; }

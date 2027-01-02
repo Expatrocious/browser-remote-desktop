@@ -29,6 +29,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use talk::Talk;
+use tokio::signal::unix::{SignalKind, signal};
 
 /// Everybody who is here at the moment.
 #[derive(Default)]
@@ -88,6 +89,7 @@ pub struct House {
     closed: Arc<tokio::sync::Notify>,
     pub clip: Option<Clip>,
     pub direct: quic::Direct,
+    port: u16,
     pointer: Option<Pointer>,
     sound: Option<Sound>,
     next: AtomicU64,
@@ -167,7 +169,7 @@ impl House {
             home: std::env::var_os("RD_HOME").map(PathBuf::from).unwrap_or_else(session::home).canonicalize()?,
             door: login::Door::new(places.password.clone(), Some(places.state.join("sessions.json"))),
             page: page::Page::new(std::env::var_os("RD_PAGE").map(PathBuf::from)),
-            hub: Hub::default(), overview: Default::default(), looking: AtomicBool::new(false), ear: Default::default(), closed: Default::default(), direct: Default::default(), next: AtomicU64::new(1), desk, hands, tasks,
+            port: places.port, hub: Hub::default(), overview: Default::default(), looking: AtomicBool::new(false), ear: Default::default(), closed: Default::default(), direct: Default::default(), next: AtomicU64::new(1), desk, hands, tasks,
         });
         *lock(&told) = Arc::downgrade(&house);
         Ok(house)
@@ -288,7 +290,7 @@ impl House {
     /// Everything about this program at the moment, for whoever looks after it.
     pub fn about(&self) -> Value {
         let pages: Vec<Value> = self.hub.all().iter().filter(|t| t.sees()).map(|t| t.about()).collect();
-        json!({ "version": env!("CARGO_PKG_VERSION"), "watching": self.state().watching, "pages": pages })
+        json!({ "version": env!("CARGO_PKG_VERSION"), "port": self.port, "watching": self.state().watching, "direct": self.direct.port(), "pages": pages })
     }
 }
 
@@ -309,8 +311,14 @@ pub async fn run(places: Places) -> Result<()> {
     task("control", control::listen(house.clone()));
     task("direct line", quic::keep(house.clone()));
     eprintln!("remote desktop on http://127.0.0.1:{}", places.port);
+    let (mut stop, mut key) = (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
     loop {
-        match door.accept().await {
+        let came = tokio::select! {
+            c = door.accept() => c,
+            _ = stop.recv() => break,
+            _ = key.recv() => break,
+        };
+        match came {
             Ok((io, _)) => {
                 tokio::spawn(http::serve(house.clone(), io));
             }
@@ -320,4 +328,6 @@ pub async fn run(places: Places) -> Result<()> {
             }
         }
     }
+    house.hands.end();
+    Ok(())
 }

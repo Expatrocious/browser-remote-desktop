@@ -55,14 +55,20 @@ pub fn text(words: &str) -> Result<()> {
 }
 
 pub fn status() -> Result<()> {
-    let s = ask("state", Value::Null)?;
+    let (s, _) = crate::check::answers()?;
     println!("Remote Desktop {} shows {}", s["version"].as_str().unwrap_or("?"), s["watching"].as_str().unwrap_or("no monitor yet"));
     let pages = s["pages"].as_array().cloned().unwrap_or_default();
     if pages.is_empty() {
         println!("nobody is connected");
     }
     for p in pages {
-        println!("  page {}: {}, {} video, {:.0} ms away, {:.0} Mbit/s{}", p["id"], p["way"].as_str().unwrap_or("?"), p["codec"].as_str().unwrap_or("?"), p["trip"].as_f64().unwrap_or(0.0),
+        let what = match p["codec"].as_str().unwrap_or("") {
+            "" => "nothing yet",
+            "jpeg" => "plain pictures",
+            c if c.starts_with("avc") => "H.264 video",
+            _ => "HEVC video",
+        };
+        println!("  page {}: {}, {what}, {:.0} ms away, {:.0} Mbit/s{}", p["id"], p["way"].as_str().unwrap_or("?"), p["trip"].as_f64().unwrap_or(0.0),
             p["rate"].as_f64().unwrap_or(0.0), if p["sound"] == true { ", with sound" } else { "" });
     }
     Ok(())
@@ -83,6 +89,11 @@ pub const PUBLISH: &str = "Who can reach this desktop's page?
   remote-desktop publish off       nobody but this computer
   remote-desktop publish status    show the address";
 
+/// The service knows its own; otherwise the usual one.
+fn port() -> String {
+    crate::check::answers().map_or(crate::serve::Places::usual().port, |s| s.1).to_string()
+}
+
 pub fn publish(who: &str) -> Result<()> {
     if !Command::new("tailscale").arg("status").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().context("tailscale is not installed")?.success() {
         bail!("Tailscale is not signed in yet. Run: tailscale up");
@@ -90,11 +101,11 @@ pub fn publish(who: &str) -> Result<()> {
     match who {
         "private" => {
             quietly(&["funnel", "--https=443", "off"]);
-            tailscale(&["serve", "--bg", "6080"])?;
+            tailscale(&["serve", "--bg", &port()])?;
         }
         "public" => {
             quietly(&["serve", "--https=443", "off"]);
-            tailscale(&["funnel", "--bg", "6080"])?;
+            tailscale(&["funnel", "--bg", &port()])?;
         }
         "off" => {
             quietly(&["funnel", "--https=443", "off"]);

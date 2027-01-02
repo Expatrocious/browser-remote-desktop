@@ -1,12 +1,13 @@
 use anyhow::{Result, bail};
 use remote_desktop::serve::{self, Places, login};
-use remote_desktop::tool;
+use remote_desktop::{check, tool};
 
 const HELP: &str = "remote-desktop: your desktop in any browser
 
   remote-desktop serve                 show this desktop (the service does that)
   remote-desktop password              choose the password
   remote-desktop password --generate   let one be made up
+  remote-desktop check                 what works on this computer, and what is missing
   remote-desktop status                who is connected
   remote-desktop publish WHO           who can reach it: private, public, off or status
 
@@ -21,18 +22,26 @@ fn main() {
     }
 }
 
+/// The chip's encoder gives a picture back as soon as it is done. Its driver only reads this when it starts.
+fn quick_chip() {
+    // (nobody else runs yet)
+    unsafe { std::env::set_var("AMD_DEBUG", "lowlatencyenc") };
+}
+
 fn run() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
         ["serve"] => {
-            // The chip's encoder gives a picture back as soon as it is done. Its driver only reads this when it starts,
-            // and nobody else runs yet.
-            unsafe { std::env::set_var("AMD_DEBUG", "lowlatencyenc") };
+            quick_chip();
             tokio::runtime::Builder::new_multi_thread().worker_threads(3).enable_all().build()?.block_on(serve::run(Places::usual()))
         }
         ["password"] => login::ask_for_password(&Places::usual().password, false),
         ["password", "--generate"] => login::ask_for_password(&Places::usual().password, true),
+        ["check"] => {
+            quick_chip();
+            check::run()
+        }
         ["status"] => tool::status(),
         ["publish"] => tool::publish("status"),
         ["publish", who] => tool::publish(who),

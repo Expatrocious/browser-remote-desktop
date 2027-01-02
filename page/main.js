@@ -1,4 +1,4 @@
-import { $, Bell, IOS, TOUCH, make, now, onTap } from './util.js';
+import { $, Bell, IOS, NAME, TOUCH, make, now, onTap } from './util.js';
 import { settings } from './settings.js';
 import { icon } from './icons.js';
 import { Link } from './link.js';
@@ -32,7 +32,7 @@ rd.zoom = new Zoom(rd);
 rd.tabs = new Tabs(rd);
 rd.menu = new Menu(rd);
 
-document.title = `${location.hostname.split('.')[0]} · Remote desktop`;
+document.title = `${NAME} · Remote desktop`;
 const byMouse = () => screen.stage.classList.toggle('mouse', rd.byMouse);
 rd.on('mouse', byMouse);
 byMouse();
@@ -168,10 +168,10 @@ if (navigator.serviceWorker && !settings.get('unkept')) navigator.serviceWorker.
 // ---- once: how fingers work here ----
 function guide() {
   const choice = rd.menu.choice('mode', [['trackpad', 'Like a trackpad'], ['touch', 'Like a phone']], () => fill()), list = make('div.ways');
-  const way = (sign, what, does) => make('div.way', {}, make('span.sign', {}, icon(sign, 20)), make('div', {}, make('b', {}, what), make('span', {}, does)));
+  const way = (sign, what, does) => make('div.way', {}, make('span.sign', {}, icon(sign, 20, sign === 'grip' ? 3 : 1.8)), make('div', {}, make('b', {}, what), make('span', {}, does)));
   const fill = () => list.replaceChildren(
     ...(settings.get('mode') === 'touch' ? [way('hand', 'Tap', 'clicks there. Swipe to scroll')] : [way('hand', 'Swipe', 'moves the pointer, a tap clicks')]),
-    way('sliders', 'Hold', settings.get('mode') === 'touch' ? 'lift for a right click, move to drag' : 'then move: drags'), way('zoom', 'Two fingers', 'scroll, pinch to zoom, tap for a right click'),
+    way('hold', 'Hold', settings.get('mode') === 'touch' ? 'lift for a right click, move to drag' : 'then move: drags'), way('zoom', 'Two fingers', 'scroll, pinch to zoom, tap for a right click'),
     way('keyboard', 'Three fingers', 'up: keyboard. Down: menu. Sideways: next workspace'), way('windows', 'Four fingers up', 'all windows'), way('grip', 'The tabs at the right edge', 'the menu, and below it the keyboard'));
   const box = make('div#sheet', { role: 'dialog', 'aria-label': 'How it works' }), done = onTap(make('button.button.main', { type: 'button' }, 'Got it'), () => { settings.set('seen', 1); box.remove(); });
   for (const t of ['touchstart', 'touchmove', 'pointerdown', 'wheel']) box.addEventListener(t, (e) => e.stopPropagation(), { passive: true });

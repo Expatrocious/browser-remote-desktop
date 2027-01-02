@@ -1,4 +1,4 @@
-import { $, APP, CALM, IOS, MAC, TOUCH, make, now, onTap } from './util.js';
+import { $, APP, CALM, IOS, MAC, NAME, TOUCH, make, now, onTap } from './util.js';
 import { icon } from './icons.js';
 import { KEY, MEANS } from './keys.js';
 import { size } from './files.js';
@@ -25,7 +25,6 @@ export class Menu {
     this.shown = false;
     this.pages = [];
     this.opened = -1e9;
-    this.name = location.hostname.split('.')[0] || 'Desktop';
     // (the tap that opened it must not close it again)
     this.scrim = make('div#scrim', { onclick: () => { if (now() - this.opened > 450) this.close(); } });
     this.box = make('aside#menu', { role: 'dialog', 'aria-label': 'Menu', inert: true });
@@ -150,7 +149,7 @@ export class Menu {
   first(e) {
     const { rd } = this, { link, settings, sound, windows, screen } = rd;
     const dot = make('i.dot'), words = make('span');
-    e.append(make('header.first', {}, make('div.who', {}, make('h1', {}, this.name), make('p', {}, dot, words)),
+    e.append(make('header.first', {}, make('div.who', {}, make('h1', {}, NAME), make('p', {}, dot, words)),
       make('button.round', { type: 'button', 'aria-label': 'Close', onclick: () => this.close() }, icon('close', 19, 2.1))));
     const tile = (name, label, f) => make('button.tile', { type: 'button', onclick: f }, make('span.sign', {}, icon(name, 22)), make('b', {}, label), make('small'));
     const later = (f) => () => { this.close(); f(); };
@@ -246,8 +245,10 @@ export class Menu {
     const key = ([name, codes]) => make('button.key', { type: 'button', onclick: () => { this.close(); this.press(name, codes); } }, make('b', {}, name), make('small', {}, written(codes)));
     const often = make('div.keys'), found = make('div.keys'), search = make('input.field', { type: 'search', placeholder: 'Search all shortcuts', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false', enterkeyhint: 'search' });
     const fill = () => {
-      const all = this.all || [], has = (codes) => all.some((a) => a[1].length === codes.length && a[1].every((c) => codes.includes(c)));
-      often.replaceChildren(...OFTEN.filter(([, codes, always]) => always || !all.length || has(codes)).map(key));
+      const all = this.all || [], same = (codes) => all.find((a) => a[1].length === codes.length && a[1].every((c) => codes.includes(c)));
+      // (with other keys than usual here, if the desktop itself calls something by that name)
+      const here = ([name, codes, always]) => (always || !all.length || same(codes) ? [name, codes] : all.find((a) => a[0].toLowerCase() === name.toLowerCase()));
+      often.replaceChildren(...OFTEN.map(here).filter(Boolean).map(key));
       const q = search.value.trim().toLowerCase();
       found.replaceChildren(...(q ? all.filter(([n, c]) => `${n} ${written(c)}`.toLowerCase().includes(q)).slice(0, 60).map(key) : []));
       often.hidden = !!q;
@@ -378,7 +379,7 @@ export class Menu {
       const a = film.about || {}, rows = [
         ['There and back', link.trip ? `${link.trip.toFixed(link.trip < 10 ? 1 : 0)} ms` : '…'], ['Way', link.way?.kind === 'direct' ? 'direct (WebTransport)' : 'through the web server'],
         ['The line carries', link.rate ? `${Math.round(link.rate * 8 / 1000)} Mbit/s` : '…'], ['Now', `${Math.round(per[0])} pictures, ${per[1] < 1000 ? `${Math.round(per[1])} kbit` : `${(per[1] / 1000).toFixed(1)} Mbit`} a second`],
-        ['Desktop', `${screen.size.w} × ${screen.size.h}`], ['Video', `${a.codec || '…'}${film.ms ? `, unpacked in ${film.ms.toFixed(1)} ms` : ''}${p.q ? `, q ${p.q}` : ''}`],
+        ['Desktop', `${screen.size.w} × ${screen.size.h}`], ['Video', `${{ avc1: 'H.264', hvc1: 'HEVC', av01: 'AV1', jpeg: 'plain pictures' }[a.codec?.split('.')[0]] || '…'}${film.ms ? `, unpacked in ${film.ms.toFixed(1)} ms` : ''}${p.q ? `, q ${p.q}` : ''}`],
         ['Sound', sound.plays ? `${sound.plain ? 'plain' : 'Opus'}, ${sound.about.store} ms in store, ${sound.about.missed} holes` : 'off'], ['Page', PAGE],
       ];
       list.replaceChildren(...rows.flatMap(([k, v]) => [make('dt', {}, k), make('dd', {}, v)]));
@@ -388,13 +389,14 @@ export class Menu {
   // ---- help ----
   help(e) {
     const table = (title, rows) => [this.title(title), make('table', {}, ...rows.map(([a, b]) => make('tr', {}, make('th', {}, a), make('td', {}, b))))];
-    this.body(e, 'Help',
+    const fingers = [
       ...table('Like a trackpad', [['Swipe', 'moves the pointer'], ['Tap', 'clicks'], ['Touch and hold, then move', 'drags: windows, or to select text']]),
       ...table('Like a phone', [['Tap', 'clicks there'], ['Swipe', 'scrolls'], ['Touch and hold', 'then lift: right click. Then move: drag']]),
       ...table('Always', [['Two fingers', 'scroll; a tap is a right click; pinch to zoom'], ['Three fingers', 'up: keyboard. Down: this menu. To the side: next workspace. A tap: middle click'], ['Four fingers up', 'all windows'],
-        ['The tabs at the right edge', 'the menu and the keyboard. Push them up or down if they are in the way']]),
+        ['The tabs at the right edge', 'the menu and the keyboard. Push them up or down if they are in the way']])];
+    this.body(e, 'Help', ...(TOUCH ? fingers : []),
       ...table('Mouse and keyboard', [['Pinch on a trackpad', 'zooms. So do Ctrl+Alt with + and −; Ctrl+Alt+0 shows all, Ctrl+Alt+Z goes back and forth'],
-        [MAC || IOS ? '⌘ C and ⌘ V' : 'Ctrl + C and Ctrl + V', 'work across both computers'], ['⌘ Command', 'is the Super key, ⌥ Option is Alt. Change it in Keys & shortcuts'], ['Keys your browser keeps', 'are in Keys & shortcuts, or use full screen (hold Esc to leave it)']]),
+        [MAC || IOS ? '⌘ C and ⌘ V' : 'Ctrl+C and Ctrl+V', 'work across both computers'], ['⌘ Command', 'is the Super key, ⌥ Option is Alt. Change it in Keys & shortcuts'], ['Keys your browser keeps', 'are in Keys & shortcuts, or use full screen (hold Esc to leave it)']]),
       ...(IOS && !APP ? table('On an iPhone', [['Without Safari’s bars', 'Share → Add to Home Screen, then open it from there'], ['Mouse', 'iOS gives web pages no pointer: turn on AssistiveTouch and choose “Like a phone”']]) : []));
   }
 }

@@ -100,6 +100,13 @@ impl Sound {
     }
 }
 
+/// Whether this computer has what sound needs.
+pub fn ready() -> Result<()> {
+    Pulse::get()?;
+    Opus::get()?;
+    Ok(())
+}
+
 struct Encoder(*mut c_void, &'static Opus);
 
 impl Encoder {

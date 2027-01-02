@@ -42,6 +42,11 @@ struct Address {
 pub struct Direct(Mutex<Option<Address>>);
 
 impl Direct {
+    /// The port it is open at, if it is.
+    pub fn port(&self) -> Option<u16> {
+        lock(&self.0).as_ref().map(|a| a.port)
+    }
+
     /// For one page, once.
     pub fn ticket(&self, house: &House, session: &str) -> Value {
         match &*lock(&self.0) {

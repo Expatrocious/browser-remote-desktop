@@ -145,3 +145,5 @@ export const MAC = /Macintosh/.test(UA) && !IOS;
 export const TOUCH = matchMedia('(pointer: coarse)').matches || IOS;
 export const APP = matchMedia('(display-mode: standalone), (display-mode: fullscreen)').matches || navigator.standalone === true;
 export const CALM = matchMedia('(prefers-reduced-motion: reduce)');
+// How this computer is called in the page's address (a number says nothing).
+export const NAME = /^([\d[]|localhost$)/.test(location.hostname) ? 'Desktop' : location.hostname.split('.')[0];

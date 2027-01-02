@@ -12,13 +12,15 @@ const SHAPES = { side: { w: 912, h: 420, dots: 1.5, phone: true }, up: { w: 420,
 const page = (name) => `rd.menu.open(); rd.menu.go(rd.menu.${name}); `;
 const STATES = [
   ['menu', 'rd.menu.open()'], ['keys', page('shortcuts')], ['clip', page('clipboard')], ['files', page('files')], ['hand', page('pointing')], ['net', page('connection')], ['help', page('help')], ['privacy', page('privacy')],
-  ['bars', "rd.settings.set('keysbar', true); rd.settings.set('arrows', true); rd.zoom.to(2); rd.tabs.shine(rd.tabs.type, 5000); rd.keys.stick('Ctrl', 1); rd.keys.stick('Shift', 2)"],
+  ['bars', "rd.settings.set('keysbar', true); rd.settings.set('arrows', true); rd.zoom.to(2); rd.tabs.shine(rd.tabs.type, 5000); rd.keys.stick('Control', 1); rd.keys.stick('Shift', 2)"],
   ['toast', "rd.toast('Copied there: a text that is a little longer than one line on a phone held upright', 9000, { label: 'Copy here', run() {} })"],
   ['off', 'rd.leave()'],
 ];
 try {
   await Promise.all(Object.entries(SHAPES).map(async ([shape, how]) => {
-    const p = await b.page('about:blank', { ...how, before: "localStorage.setItem('rd.settings.v1', JSON.stringify({ seen: 1, unkept: 1 }))" });
+    const p = await b.page(s.url + '/login', { ...how, before: "localStorage.setItem('rd.settings.v1', JSON.stringify({ seen: 1, unkept: 1 }))" });
+    await sleep(900);
+    await p.shot(`${out}/${shape}-login.png`);
     await p.login(s.url, PASSWORD);
     await p.wait('the first picture', () => window.rd?.screen.newest?.shown);
     await sleep(3200);                                  // (the tab shines for a moment after the start)
@@ -29,11 +31,9 @@ try {
       await p.shot(`${out}/${shape}-${name}.png`);
       await p.run('rd.menu.close(); 0');
       await sleep(360);
-      if (name === 'bars') { await p.run("rd.settings.set('keysbar', false); rd.settings.set('arrows', false); rd.zoom.to(1); rd.keys.stick('Ctrl', 0); rd.keys.stick('Shift', 0); 0"); await sleep(300); }
+      if (name === 'bars') { await p.run("rd.settings.set('keysbar', false); rd.settings.set('arrows', false); rd.zoom.to(1); rd.keys.stick('Control', 0); rd.keys.stick('Shift', 0); 0"); await sleep(300); }
     }
     for (const e of p.errors) console.log(shape, e);
-    await p.go(s.url + '/login');
-    await p.shot(`${out}/${shape}-login.png`);
   }));
 } finally { await b.stop(); await s.stop(); }
 // sheets of all of them

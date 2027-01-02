@@ -1,3 +1,4 @@
+pub mod check;
 pub mod clip;
 pub mod dl;
 pub mod hypr;
