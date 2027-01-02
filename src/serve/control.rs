@@ -98,6 +98,7 @@ async fn answer(house: &Arc<House>, method: &str, p: &Value) -> Result<Value> {
             Value::Null
         }
         "output-list" => {
+            house.monitor().await;
             let s = house.desk.state();
             s.monitors.iter().map(|m| json!({ "name": m.name, "description": m.description, "width": m.logical.0, "height": m.logical.1,
                 "captured": Some(&m.name) == s.watching.as_ref(), "power": "UNKNOWN" })).collect()
@@ -123,8 +124,7 @@ async fn answer(house: &Arc<House>, method: &str, p: &Value) -> Result<Value> {
         }
         "state" => house.about(),
         "hands" => {
-            let s = house.desk.state();
-            let m = s.monitors.iter().find(|m| Some(&m.name) == s.watching.as_ref()).cloned().unwrap_or_default();
+            let m = house.monitor().await.context("there is no desktop")?;
             for step in p["steps"].as_array().context("no steps")? {
                 do_step(&house.hands, &m, step).await?;
             }

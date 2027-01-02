@@ -13,11 +13,17 @@ const check = (what, is, want) => { const ok = JSON.stringify(is) === JSON.strin
 const s = await Server.start({ page: REPO + '/page', port: 6193, env: { RD_CONTROL: sock } });
 const b = await Browser.start();
 try {
+  // (right after the start, before any page was open)
+  tool('move', '700', '300');
+  check('the first thing it is asked to do', JSON.parse(lab('ctl', '-j', 'cursorpos')), { x: 700, y: 300 });
+  check('the monitors before anybody looked', /^\* LAB:/m.test(ctl('output-list')), true);
   check('nobody is there yet', [ctl('-j', 'client-list'), ctl('client-list')], ['[]', '']);
   const p = await b.page('about:blank', { w: 912, h: 420, dots: 3, phone: true });
   await p.login(s.url, PASSWORD);
   await p.wait('the first picture', () => window.rd?.screen.newest?.shown);
   check('one is there', JSON.parse(ctl('-j', 'client-list')).length, 1);
+  await until('the pointer', () => p.run(() => rd.send.at[0] !== 0.5), 1500).catch(() => {});
+  check('the page knows where the pointer rests', await p.run(() => [Math.round(rd.send.at[0] * 2400 - 0.5), Math.round(rd.send.at[1] * 1350 - 0.5)]), [700, 300]);
   check('and as text', ctl('client-list').split('\n').length, 1);
   check('the monitors as the privacy screen reads them', /^\* LAB:/m.test(ctl('output-list')), true);
   ctl('output-set', 'LAB');
@@ -43,6 +49,12 @@ try {
   ctl('client-disconnect', JSON.parse(ctl('-j', 'client-list'))[0].id);
   await until('the page is back by itself', () => JSON.parse(ctl('-j', 'client-list')).length === 1, 6000);
   check('errors on the page', p.errors, []);
+  // without a desktop nothing is clicked just anywhere
+  const none = await Server.start({ inLab: false, port: 6194, env: { RD_CONTROL: sock + '2' } });
+  try {
+    const refused = (...a) => { try { execFileSync(PROGRAM, a, { stdio: 'pipe', encoding: 'utf8', env: { ...process.env, RD_CONTROL: sock + '2' } }); return ''; } catch (e) { return e.stderr.trim(); } };
+    check('without a desktop', refused('click', '10', '10'), 'there is no desktop');
+  } finally { await none.stop(); }
 } finally { console.log(s.said.trim()); await b.stop(); await s.stop(); for (const c of JSON.parse(lab('ctl', '-j', 'clients'))) lab('ctl', 'dispatch', `hl.dsp.window.close({ window = "address:${c.address}" })`); }
 console.log(bad ? `${bad} BAD` : 'all good');
 process.exit(bad ? 1 : 0);

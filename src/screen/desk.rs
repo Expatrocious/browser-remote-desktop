@@ -204,15 +204,25 @@ impl Thread {
                 #[cfg(target_env = "gnu")]
                 unsafe { libc::malloc_trim(0) };
             }
-            // the monitors are still of interest to those who ask; and a desktop that goes must be let go of
-            if let Some(e) = &mut self.eyes {
-                match e.work() {
-                    Ok(seen) if seen.monitors => self.tell(),
-                    Ok(_) => {}
-                    Err(_) => self.eyes = None,
+            // the monitors are of interest to programs on this computer, too; and a desktop that goes must be let go of
+            let news = if let Some(e) = &mut self.eyes {
+                e.work().map(|seen| seen.monitors)
+            } else if now() < self.again {
+                Ok(false)
+            } else {
+                self.reach()
+            };
+            match news {
+                Ok(true) => self.tell(),
+                Ok(false) => {}
+                Err(_) => {
+                    self.eyes = None;
+                    session::forget();
+                    self.again = now() + 3000.0;
                 }
             }
-            return if self.warm { rest } else { f64::INFINITY };
+            let next = if self.eyes.is_none() { self.again } else { f64::INFINITY };
+            return if self.warm { rest.min(next) } else { next };
         }
         (self.left, self.warm) = (None, true);
         match self.look() {
@@ -242,6 +252,10 @@ impl Thread {
     }
 
     fn listen(&mut self, a: Ask) {
+        // (who wants to see something doesn't wait until it would be looked for again anyway)
+        if let Ask::Join { .. } | Ask::Sleep(_, false) = a {
+            self.again = 0.0;
+        }
         match a {
             Ask::Join { id, codec, line, mark, out } => self.viewers.push(Client { id, codec, line, mark, marked: 0, out, view: None, chain: None, news: true, asleep: false, saver: false, made: 0.0, bad: 0 }),
             Ask::Leave(id) => self.viewers.retain(|v| v.id != id),
@@ -291,22 +305,36 @@ impl Thread {
         self.viewers.iter_mut().find(|v| v.id == id)
     }
 
-    /// Lets everybody know which monitors there are and which one is looked at.
+    /// A line to the window manager. Returns whether it is a new one.
+    fn reach(&mut self) -> Result<bool> {
+        if self.eyes.is_some() {
+            return Ok(false);
+        }
+        self.eyes = Some(Eyes::open(session::wayland()?)?);
+        Ok(true)
+    }
+
+    /// The monitor that was asked for, or the first one if it is not there.
+    fn which(&self) -> Option<String> {
+        let all = self.eyes.as_ref()?.monitors();
+        all.iter().find(|m| Some(&m.name) == self.watch.as_ref()).or(all.first()).map(|m| m.name.clone())
+    }
+
+    /// Lets everybody know which monitors there are and which one is looked at (or would be, if somebody looked).
     fn tell(&self) {
         let state = State {
             monitors: self.eyes.as_ref().map(|e| e.monitors()).unwrap_or_default(),
-            watching: self.eyes.as_ref().and_then(|e| e.watching.clone()).or(self.watch.clone()),
+            watching: self.eyes.as_ref().and_then(|e| e.watching.clone()).or_else(|| self.which()).or(self.watch.clone()),
         };
         *self.desk.state.lock().unwrap_or_else(|e| e.into_inner()) = state.clone();
         (self.changed)(&state);
     }
 
-    /// Looks at the monitor that was asked for, or at the first one if it is not there.
+    /// Looks at the right monitor, if there is somebody to look.
     fn choose(&mut self) {
+        let name = self.which();
         let Some(eyes) = &mut self.eyes else { return };
-        let all = eyes.monitors();
-        let name = all.iter().find(|m| Some(&m.name) == self.watch.as_ref()).or(all.first()).map(|m| m.name.clone());
-        if name == eyes.watching || name.is_none() {
+        if name == eyes.watching || name.is_none() || self.viewers.iter().all(|v| v.asleep) {
             return;
         }
         // (what a page has is of no use for another monitor; after a sleep it is the same one, and still is)
@@ -324,7 +352,7 @@ impl Thread {
             if now() < self.again {
                 return Ok(self.again);
             }
-            self.eyes = Some(Eyes::open(session::wayland()?)?);
+            self.reach()?;
             self.choose();
             self.tell();
         }

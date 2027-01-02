@@ -116,7 +116,7 @@ document.addEventListener('visibilitychange', () => {
 
 // As long as something goes on, the display stays on.
 let lock = null, asked = false;
-const busy = () => !document.hidden && link.up && !left && now() - Math.max(rd.pointer.touched || 0, rd.active || 0) < 300000;
+const busy = () => !document.hidden && link.up && !left && now() - Math.max(rd.pointer.touched, rd.active || 0) < 300000;
 async function awake() {
   if (asked || !navigator.wakeLock) return;
   const want = busy();

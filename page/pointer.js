@@ -12,13 +12,19 @@ export class Pointer {
     this.rd = rd;
     this.box = $('#pointer');
     this.shapes = new Map();
+    this.touched = -1e9;
     this.style = document.head.appendChild(make('style'));
     this.wear({ id: -1, src: ARROW, w: 22, h: 22, hx: 2, hy: 1.5, nominal: 22 });
     rd.link.on('fresh', () => this.shapes.clear());
     rd.link.on('shape', (v) => this.hear(v));
+    // Somebody else moved it, or a program did. (What this hand did a moment ago counts more: then it is looked at once it
+    // rests, and forgotten should it have moved on by then.)
     rd.link.on('pointer', (x, y, there) => {
-      // somebody else moved it, or a program did
-      if (there && now() - (this.touched || 0) > 200) { rd.send.at = [x, y]; this.place(); }
+      clearTimeout(this.told);
+      if (!there) return;
+      const mine = this.touched, take = () => { if (this.touched === mine) { rd.send.at = [x, y]; this.place(); } };
+      const wait = 200 - (now() - mine);
+      if (wait > 0) this.told = setTimeout(take, wait); else take();
     });
     rd.link.on('state', () => this.place());
     rd.screen.on('view', () => this.place());

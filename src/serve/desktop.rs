@@ -3,6 +3,7 @@
 use crate::hypr;
 use crate::input::keymap;
 use crate::screen::desk::State;
+use crate::screen::eyes::Monitor;
 use crate::session;
 use anyhow::{Context as _, Result, bail};
 use serde_json::{Value, json};
@@ -219,6 +220,16 @@ fn spaces(all: &Value, monitor: Option<&str>, now: i64) -> (Vec<(i64, String)>, 
     names.sort_by_key(|n| (n.0 < 0, n.0.abs()));
     let at = names.iter().position(|n| n.0 == now).expect("it is in there") as i64;
     (names, at)
+}
+
+/// Where the pointer is on this monitor, in parts of 65535.
+pub async fn pointer(m: &Monitor) -> Option<(u16, u16)> {
+    let c = hypr::ask("cursorpos").await.ok()?;
+    let of = |v: i64, from: i32, n: i32| {
+        let v = v - from as i64;
+        (0..n as i64).contains(&v).then(|| ((v as f32 + 0.5) / n as f32 * 65535.0) as u16)
+    };
+    Some((of(c["x"].as_i64()?, m.at.0, m.logical.0)?, of(c["y"].as_i64()?, m.at.1, m.logical.1)?))
 }
 
 /// The window in front, as a part of the monitor that is looked at (all of 1 in each direction).

@@ -17,6 +17,7 @@ use crate::clip::{Clip, Copied};
 use crate::hypr;
 use crate::input::hands::Hands;
 use crate::screen::desk::{Ask, Desk, State};
+use crate::screen::eyes::Monitor;
 use crate::screen::pointer::{News, Pointer};
 use crate::screen::shape::Shape;
 use crate::session;
@@ -237,12 +238,32 @@ impl House {
         }
     }
 
+    /// The monitor that is looked at. (Right after the start of this program or of the desktop that takes a moment.)
+    pub async fn monitor(&self) -> Option<Monitor> {
+        for _ in 0..60 {
+            let s = self.state();
+            if let Some(m) = s.monitors.iter().find(|m| Some(&m.name) == s.watching.as_ref()) {
+                return Some(m.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        None
+    }
+
     /// A page is ready to see things.
-    pub fn joined(&self, t: &Arc<Talk>) {
+    pub fn joined(self: &Arc<Self>, t: &Arc<Talk>) {
         if let Some(s) = &*lock(&self.hub.shape) {
             t.shape(s);
         }
-        t.pointer_is(*lock(&self.hub.at));
+        // (as long as the pointer rests the window manager does not tell by itself where it is)
+        let (house, talk) = (self.clone(), t.clone());
+        tokio::spawn(async move {
+            let Some(m) = house.monitor().await else { return };
+            let at = desktop::pointer(&m).await.or(*lock(&house.hub.at));
+            *lock(&house.hub.at) = at;
+            house.hands.seen(at);
+            talk.pointer_is(at);
+        });
         if let Some(c) = &*lock(&self.hub.copied) {
             t.words(&copied(&Copied { old: true, ..c.clone() }));
         }

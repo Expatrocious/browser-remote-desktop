@@ -35,6 +35,8 @@ export async function desktopPage(b, s, how = PHONE, { settings = {}, real = fal
   p.url = s.url;
   await p.login(s.url, PASSWORD);
   await p.wait('the first picture', () => window.rd?.screen.newest?.shown, 10000);
+  // (until its first frame is on the glass, Chromium throws every touch away)
+  await p.wait('the first frame', () => performance.getEntriesByName('first-contentful-paint').length > 0, 10000);
   await p.run(() => new Promise((yes) => requestIdleCallback(yes, { timeout: 2000 })));
   if (!real) await p.run(listen);
   p.did = () => p.run(() => did.splice(0));
